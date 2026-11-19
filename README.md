@@ -6,7 +6,7 @@
 [![Manifest V3](https://img.shields.io/badge/manifest-V3-3563ff)](#)
 [![Chrome 114+](https://img.shields.io/badge/chrome-114%2B-4285f4)](#)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
-[![Tests](https://img.shields.io/badge/tests-8%20suites%20green-3ddc84)](#测试)
+[![Tests](https://img.shields.io/badge/tests-10%20suites%20green-3ddc84)](#测试)
 
 ---
 
@@ -295,7 +295,7 @@ chrome://extensions/
 
 ```bash
 npm install        # 首次：jsdom
-npm test           # 8 个套件：133 条断言 + 61 题识别回归（基线对比，漂移即失败）
+npm test           # 10 个套件：161 条断言 + 61 题识别回归（基线对比，漂移即失败）
 npm run check      # 全量语法检查（node --check），CI 里与 npm test 一起跑
 # CI：.github/workflows/test.yml（Node 22 / 24，npm ci + npm test）
 ```
@@ -309,7 +309,9 @@ npm run check      # 全量语法检查（node --check），CI 里与 npm test �
 | `tests/executor.test.mjs` | 作答执行器：原生/自绘控件点击校验、原生 setter 写入、多空题按空位分别填写、锚点丢失不串框、富文本、dryRun（27 条断言） |
 | `tests/net-util.test.mjs` | 重试策略：429/5xx/网络错误重试、4xx 不重试、AbortError 立刻抛出、指数退避（12 条断言） |
 | `tests/run-control.test.mjs` | 暂停/停止/复位状态机，停止是终态、停止后 pause/resume 无效（14 条断言） |
-| `tests/content-messages.test.mjs` | content 消息层集成：pause-toggle 双向、aqh/stop 应答并通知 background、停止后暂停无效、其它消息不抛错（9 条断言） |
+| `tests/content-messages.test.mjs` | content 消息层集成：pause-toggle 双向、aqh/stop 应答并通知 background、停止后暂停无效、默认静默（10 条断言） |
+| `tests/answer-parse.test.mjs` | 答案解析与投票：normAnswer 归一化、多选字母去重、单选字母/文本兜底、平票取最早（22 条断言） |
+| `tests/recognition-nesting.test.mjs` | 嵌套容器去重：fieldset 包多题时保留内层题目容器，不会被合并成一道（5 条断言） |
 
 `tests/fixtures/` 放页面快照。`jutiku-real.html` 取自真实试卷页（133 KB、46 题），入库前已脱敏：CSRF token 与 `data-userpaper` 账号记录号都换成了固定假值，见 `tests/fixtures/README.md`。重新抓取快照时记得再脱敏一遍。
 
@@ -324,8 +326,9 @@ npm test                       # 本地回归
 
 `chrome://extensions/` → QuizKing Ultimate → ♻ 重新加载（改代码后必须重载，只刷新页面无效；**改了 manifest 也必须重载**）
 
+- **日志默认静默**：在页面 Console 执行 `localStorage.qkuDebug = '1'` 后刷新（或下次操作）即输出调试日志；删掉该键即恢复静默
 - **页面日志**：F12 → Console → `[qku]`（content）/ `[executor]` / `[snapshot]`
-- **后台日志**：`chrome://extensions` → 「检查视图 Service Worker」→ `[qku-bg]`（含 `[refs]` 检索命中详情）
+- **后台日志**：`chrome://extensions` → 「检查视图 Service Worker」→ 先执行 `globalThis.__QKU_DEBUG__ = true`，再看 `[qku-bg]`（含 `[refs]` 检索命中详情）
 - **失败诊断**：自动答题有失败时会直接弹出「诊断信息」气泡，点「📋 复制诊断日志」可整段拷走
 - **真实页面分析**：`node tests/analyze-jutiku.mjs` 通过 CDP 连到已登录的 Chrome，在真实试卷页上直接跑识别并打印结果；跑完会把当前 DOM 覆盖写入 `tests/fixtures/jutiku-real.html`（记得脱敏，见 `tests/fixtures/README.md`）。前置条件是 Chrome 带 `--remote-debugging-port=9222` 启动——Windows 可直接跑仓库根的 `start-debug-chrome.bat`，它起的是 `C:\ChromeDebug` 独立实例，**不会动你日常用的 Chrome**
 
@@ -352,6 +355,8 @@ quiz-snapshot → highlight → answer-executor → answer-badge → manual-queu
 - **BM25 是词法检索，换个说法就不命中。** 问「哪首诗写了月亮」召不回「床前明月光」。当前对「照资料答题」够用（题干与资料用词高度重合）；要补可加同义词表，或接 embedding 做混合检索。
 - **平铺结构下多题共用锚点**：题干与选项完全同层、没有 per-question 容器时，只有最后一题能拿到锚点，对照卡片只能插一个。真实 jutiku 页面是 46 题 46 锚点，不受影响。
 - 多选题答案若模型返回空数组，会走到"点击未生效"的降级路径。
+- **超长列表页**：宽选择器（`.item` / `li`）命中超过 600 个时只扫描前 600 个，保证检测不会把页面卡死；极长列表末尾的题可能识别不到。
+- **多个空的答案本身含逗号**（如 `北京,上海` 作为一个空的内容）：仅在 `blankCount>1` 且用逗号分隔时才可能被拆开；分号/竖线分隔无此问题。
 
 ---
 

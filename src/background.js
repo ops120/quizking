@@ -4,6 +4,7 @@
  */
 import { indexDocuments, search, buildRefPrompt, buildFullRefPrompt, toSnippets } from './refs.js';
 import { fetchWithRetry } from './net-util.js';
+import { normAnswer, lettersToIndices, resolveSingleIndex, getBestAnswer } from './answer-parse.js';
 
 const DEFAULTS = {
   temperature: 0.1,
@@ -298,63 +299,10 @@ async function askAll(payload, onItem) {
   return items;
 }
 
-// ===== 答案一致性 =====
-// 归一化答案用于投票：大小写/空白/常见标点都不该影响"是否同一个答案"
-// （模型常把 "A" 写成 "A."，不归一化会把同一个答案拆成两票）
-function normAnswer(s) {
-  return String(s || '')
-    .trim()
-    .toUpperCase()
-    .replace(/\s+/g, '')
-    .replace(/[.。,，、；;：:！!？?（）()"'“”‘’【】\[\]]/g, '');
-}
+// ===== 答案一致性 / 解析 =====
+// 实现已抽到 src/answer-parse.js（纯函数，tests/answer-parse.test.mjs 覆盖）
 
-// 把 "A,C" / "AC" 解析为去重后的选项下标数组（重复字母会导致重复点击=取消已选，必须去重）
-function lettersToIndices(clean, optionCount) {
-  const letters = String(clean || '').includes(',') ? String(clean).split(',') : String(clean || '').split('');
-  const seen = new Set();
-  const idxs = [];
-  letters.forEach(c => {
-    const i = c.charCodeAt(0) - 65;
-    if (i >= 0 && i < (optionCount || 0) && !seen.has(i)) { seen.add(i); idxs.push(i); }
-  });
-  return idxs;
-}
-
-// 单选题：把模型答案解析为选项下标。优先字母，退化为按选项文本匹配
-// （模型经常不守格式、直接返回选项内容）。解析不出返回 -1。
-function resolveSingleIndex(answerText, options) {
-  const clean = String(answerText || '').trim().toUpperCase().replace(/[^A-E,]/g, '');
-  const letters = clean.includes(',') ? clean.split(',') : clean.split('');
-  for (const c of letters) {
-    const i = c.charCodeAt(0) - 65;
-    if (i >= 0 && i < (options?.length || 0)) return i;
-  }
-  // 退化：按选项文本匹配
-  const ans = String(answerText || '').trim().toLowerCase();
-  if (ans && options?.length) {
-    const hit = options.findIndex(o => {
-      const t = String(o.text || '').trim().toLowerCase();
-      return !!t && (t === ans || ans.includes(t) || t.includes(ans));
-    });
-    if (hit >= 0) return hit;
-  }
-  return -1;
-}
-
-function bgLog(...a) { try { console.log('[qku-bg]', ...a); } catch(e) {} }
-
-function getBestAnswer(items) {
-  const okItems = items.filter(it => it.ok);
-  if (!okItems.length) return null;
-  // 多数投票
-  const counts = {};
-  okItems.forEach(it => { const n = normAnswer(it.answer); counts[n] = (counts[n]||0) + 1; });
-  let best = '', max = 0;
-  Object.keys(counts).forEach(k => { if (counts[k] > max) { max = counts[k]; best = k; } });
-  // 返回对应的完整结果
-  return okItems.find(it => normAnswer(it.answer) === best) || okItems[0];
-}
+function bgLog(...a) { try { if (globalThis.__QKU_DEBUG__) console.log('[qku-bg]', ...a); } catch(e) {} }
 
 // ===== 历史记录（最近 200 条，写入 chrome.storage.local）=====
 // 整批一次读写，避免并行多路写入互相覆盖；尊重 saveHistory 开关。
@@ -511,7 +459,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             );
           })
           .catch(() => {});
-        return true;
+        return;   // 已 sendResponse；后续结果通过 aqh/ask-item / aqh/ask-finish 推送
       }
 
       // ===== 自动答题：逐题推理+返回答案 =====

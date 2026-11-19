@@ -11,7 +11,8 @@ window.AnswerExecutor = (() => {
   function qh() { return window.QuizHighlight || {}; }
   function qs() { return window.QuizSnapshot || {}; }
 
-  function log(...a) { try { console.log('[executor]', ...a); } catch(e) {} }
+  function debugOn() { try { return !!localStorage.getItem('qkuDebug'); } catch (e) { return false; } }
+  function log(...a) { try { if (debugOn()) console.log('[executor]', ...a); } catch(e) {} }
 
   function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
@@ -134,7 +135,10 @@ window.AnswerExecutor = (() => {
     const s = String(raw || '').trim();
     if (count <= 1 || !s) return [s];
     let parts = s.split(/\s*[|｜]\s*/).filter(Boolean);
-    if (parts.length < count) parts = s.split(/\s*[;；,，、]\s*/).filter(Boolean);
+    // 分号/顿号是安全分隔符；逗号在英文答案里可能属于答案本身（如 "Beijing, Shanghai"），
+    // 只在 3 个空以上时才用逗号拆。
+    if (parts.length < count) parts = s.split(/\s*[;；、]\s*/).filter(Boolean);
+    if (parts.length < count && count >= 3) parts = s.split(/\s*[,，]\s*/).filter(Boolean);
     if (parts.length < count && count === 2) {
       const w = s.split(/\s+/).filter(Boolean);
       if (w.length === 2) parts = w;

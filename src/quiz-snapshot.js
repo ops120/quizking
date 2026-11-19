@@ -161,9 +161,21 @@ window.QuizSnapshot = (() => {
     return false;
   }
 
-  // 去掉被其它候选包含的"父块"，只保留最具体的题目容器（避免把整页当一题）
+  // 去掉被其它候选包含的"父块"，只保留最具体的题目容器（避免把整页当一题）。
+  // 原实现是两两 contains 的 O(n²)；列表页上候选可能上千个，检测会被拖慢。
+  // 改为「沿祖先链向上找候选」：命中即说明该祖先包含更具体的块，标记丢弃。
   function dedupeByContainment(els) {
-    return els.filter((a, i) => !els.some((b, j) => i !== j && b !== a && b.contains(a)));
+    if (!els || els.length < 2) return els || [];
+    const set = new Set(els);
+    const drop = new Set();
+    for (const el of els) {
+      let p = el.parentElement;
+      while (p) {
+        if (set.has(p)) { drop.add(p); break; }
+        p = p.parentElement;
+      }
+    }
+    return els.filter((e) => !drop.has(e));
   }
 
   // 题目块打分：含可交互项越多、文本越像题干，分越高。
@@ -179,14 +191,32 @@ window.QuizSnapshot = (() => {
   }
 
   // 通用题目块探测：标准 class 没命中时，扫描含可交互项的容器作为候选。
+  // 「.item / li」在列表/论坛页上可能有上千个，全量扫描 + 逐块 querySelectorAll 会明显卡顿；
+  // 因此核心选择器优先，宽选择器只在数量可控时参与。
+  const CORE_BLOCK_SEL = '.question, .quiz-item, .exam-item, .problem, .q-item, .test-item, fieldset';
+  const BROAD_BLOCK_SEL = '.item, li';
+  const BROAD_BLOCK_LIMIT = 600;
+
   function detectQuestionBlocks(rootDoc) {
     const doc = rootDoc || document;
-    const sel = ['.question', '.quiz-item', '.exam-item', '.problem', '.q-item', '.test-item', '.item', 'fieldset', 'li'];
-    let blocks = [];
-    for (const s of sel) {
-      blocks = blocks.concat(Array.from(doc.querySelectorAll(s)).filter(visible));
+    let blocks = Array.from(doc.querySelectorAll(CORE_BLOCK_SEL)).filter(visible);
+    let broad = null;
+    try { broad = doc.querySelectorAll(BROAD_BLOCK_SEL); } catch (e) { broad = null; }
+    if (broad && broad.length) {
+      // 超过上限时只取前 N 个（对超长列表做有界扫描，避免检测把页面卡死），
+      // 不直接放弃——否则长列表页上的题会整页识别不到。
+      const list = broad.length <= BROAD_BLOCK_LIMIT ? Array.from(broad) : Array.from(broad).slice(0, BROAD_BLOCK_LIMIT);
+      blocks = blocks.concat(list.filter(visible));
+      if (broad.length > BROAD_BLOCK_LIMIT) {
+        log('宽选择器命中', broad.length, '个，已截断到', BROAD_BLOCK_LIMIT, '个（页面过长）');
+      }
     }
     blocks = dedupeByContainment(blocks);
+    // 便宜的结构预筛：没有任何可交互元素的块不可能是题目，先剔掉再打分，
+    // 少掉大量 querySelectorAll 扫描（打分是这里最贵的一步）。
+    blocks = blocks.filter(el => {
+      try { return !!el.querySelector('input, textarea, select, [contenteditable]'); } catch (e) { return false; }
+    });
     return blocks.filter(b => scoreQuestionBlock(b) >= 3);
   }
 
@@ -217,7 +247,8 @@ window.QuizSnapshot = (() => {
     return [doc.body];
   }
 
-  function log(...a) { try { console.log('[snapshot]', ...a); } catch(e) {} }
+  function debugOn() { try { return !!localStorage.getItem('qkuDebug'); } catch (e) { return false; } }
+  function log(...a) { try { if (debugOn()) console.log('[snapshot]', ...a); } catch(e) {} }
 
   // 题干 = 容器内**排除选项元素之后**的文本。
   // 不能用字符串替换剥选项：选项文本若是 "1"/"2" 这类单字符，会把题干里的

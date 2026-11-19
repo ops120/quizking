@@ -18,7 +18,9 @@
   function isPaused() { return control ? control.paused : paused; }
 
   // ===== 工具函数 =====
-  function log(...a) { try { console.log('[qku]', ...a); } catch(e) {} }
+  // 日志开关：默认静默，页面 console 里执行 localStorage.qkuDebug='1' 后即时生效
+  function debugOn() { try { return !!localStorage.getItem('qkuDebug'); } catch (e) { return false; } }
+  function log(...a) { try { if (debugOn()) console.log('[qku]', ...a); } catch(e) {} }
 
   // 诊断：既写 console.error（默认不过滤），也攒起来在失败时直接渲染进气泡，
   // 免得用户到处找控制台。force 渲染可绕过静默模式。
@@ -27,7 +29,7 @@
     let line;
     try { line = a.map(x => (typeof x === 'string' ? x : JSON.stringify(x))).join(' '); } catch(e) { line = a.join(' '); }
     diagLines.push(line);
-    try { console.error('[qku-diag]', line); } catch(e) {}
+    try { if (debugOn()) console.error('[qku-diag]', line); } catch(e) {}
     if (diagLines.length > 40) diagLines.shift();
   }
   function flushDiag() {

@@ -24,7 +24,8 @@ window.QuizBadge = (() => {
   const BADGE = 'qku-answer-badge';
   let enabled = false;
 
-  function log(...a) { try { console.log('[badge]', ...a); } catch(e) {} }
+  function debugOn() { try { return !!localStorage.getItem('qkuDebug'); } catch (e) { return false; } }
+  function log(...a) { try { if (debugOn()) console.log('[badge]', ...a); } catch(e) {} }
 
   function escapeHtml(s) {
     return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -81,7 +82,18 @@ window.QuizBadge = (() => {
   function getRoot(doc, index) {
     const find = qs().findQuestionRoot;
     if (!find) return null;
-    try { return find(doc, index); } catch(e) { return null; }
+    let el = null;
+    try { el = find(doc, index); } catch(e) { return null; }
+    if (!el) return null;
+    // 文本题的锚点可能就是输入框本身：徽标插在输入框旁会挤乱行内排版，
+    // 有父节点时上退一级（插在输入框所在块之后）。
+    try {
+      const tag = String(el.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable) {
+        if (el.parentElement && el.parentElement !== doc.body) return el.parentElement;
+      }
+    } catch (e) { void e; }
+    return el;
   }
 
   // 推理前：给每道题插占位徽标（固定高度，答案回来后原位替换）

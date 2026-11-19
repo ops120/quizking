@@ -41,11 +41,17 @@ window.chrome = {
 if (!window.CSS) window.CSS = {};
 window.CSS.escape = (s) => String(s);
 
+// 默认必须静默：日志要走 localStorage.qkuDebug 开关，不能污染用户控制台
+const logs = [];
+const origLog = window.console.log;
+window.console.log = (...a) => { logs.push(a.join(' ')); };
 for (const key of ['snapshot', 'highlight', 'executor', 'badge', 'queue', 'control']) {
   window.eval(SRC[key]);
 }
 window.eval(SRC.content);
+window.console.log = origLog;
 ok(typeof listener === 'function', 'content.js 注册了 runtime.onMessage 监听');
+ok(logs.filter((l) => l.includes('[qku]')).length === 0, '默认静默：加载期不打 [qku] 日志', logs.slice(0, 3).join(' | '));
 
 function send(msg) {
   let out = 'NO_RESPONSE';
