@@ -73,10 +73,23 @@ function addProvider() {
 
 function load() {
   chrome.storage.sync.get(FIELDS.concat(LEGACY_KEYS), cfg => {
-    let list = Array.isArray(cfg.providers) ? cfg.providers : null;
-    if (!list) { const hasLegacy = LEGACY_KEYS.some(k => cfg[k]); list = hasLegacy ? [{ id:"p1",label:"默认",endpoint:cfg.endpoint,apiKey:cfg.apiKey,model:cfg.model,enabled:true }] : []; }
-    if (!list.length) list = []; // 无配置时留空，由用户手动添加服务商
-    renderProviders(list);
+    // providers 存在 local（含密钥，不随账号同步）；老版本在 sync 里的自动迁移并删除
+    chrome.storage.local.get({ providers: null }, local => {
+      let list = Array.isArray(local.providers) ? local.providers : null;
+      if (!list && Array.isArray(cfg.providers) && cfg.providers.length) {
+        list = cfg.providers;
+        chrome.storage.local.set({ providers: list });
+        chrome.storage.sync.remove("providers");
+      }
+      if (!list) { const hasLegacy = LEGACY_KEYS.some(k => cfg[k]); list = hasLegacy ? [{ id:"p1",label:"默认",endpoint:cfg.endpoint,apiKey:cfg.apiKey,model:cfg.model,enabled:true }] : []; }
+      if (!list.length) list = []; // 无配置时留空，由用户手动添加服务商
+      renderProviders(list);
+      fillForm(cfg);
+    });
+  });
+}
+
+function fillForm(cfg) {
     $("temperature").value = (cfg.temperature===undefined?0.2:cfg.temperature);
     $("tempV").textContent = Number($("temperature").value).toFixed(1);
     $("systemPrompt").value = cfg.systemPrompt || REASONING_PROMPT;
@@ -105,7 +118,6 @@ function load() {
     $("refMaxChars").value = cfg.refMaxChars || 2400;
     $("refCharsV").textContent = $("refMaxChars").value;
     renderRefDocs();
-  });
 }
 
 function refreshPromptBoxes() {
@@ -120,16 +132,22 @@ function markDirty() { if(dirty)return;dirty=true;$("saveRes").textContent="● 
 function clearDirty() { dirty=false;$("saveRes").classList.remove("aqh-dirty"); }
 
 function save() {
-  const next = { providers:collectProviders(), temperature:Number($("temperature").value), systemPrompt:$("systemPrompt").value, promptMode:getMode(), reasoningPrompt:$("reasoningPrompt").value, bubbleOpacity:Number($("bubbleOpacity").value), saveHistory:$("saveHistory").checked, autoDelay:parseInt($("autoDelay").value), autoBatch:parseInt($("autoBatch").value), silentMode:!!$("silentMode").checked, visualFx:!!$("visualFx").checked, inlineBadge:!!$("inlineBadge").checked, captureBox:$("captureBox").value, refEnabled:!!$("refEnabled").checked, dualMode:!!$("dualMode").checked, refMode:$("refMode").value, refTopK:parseInt($("refTopK").value), refMaxChars:parseInt($("refMaxChars").value) };
+  const provs = collectProviders();
+  const next = { temperature:Number($("temperature").value), systemPrompt:$("systemPrompt").value, promptMode:getMode(), reasoningPrompt:$("reasoningPrompt").value, bubbleOpacity:Number($("bubbleOpacity").value), saveHistory:$("saveHistory").checked, autoDelay:parseInt($("autoDelay").value), autoBatch:parseInt($("autoBatch").value), silentMode:!!$("silentMode").checked, visualFx:!!$("visualFx").checked, inlineBadge:!!$("inlineBadge").checked, captureBox:$("captureBox").value, refEnabled:!!$("refEnabled").checked, dualMode:!!$("dualMode").checked, refMode:$("refMode").value, refTopK:parseInt($("refTopK").value), refMaxChars:parseInt($("refMaxChars").value) };
+  // 服务商（含 API Key）只存本机；设置项仍走 sync 多设备同步
+  chrome.storage.local.set({ providers: provs }, () => {
   chrome.storage.sync.set(next, () => {
+    // 顺手清掉老版本遗留在 sync 的密钥副本（已迁移到 local）
+    try { chrome.storage.sync.remove(["providers", "endpoint", "apiKey", "model"]); } catch (e) { void e; }
     const err = chrome.runtime?.lastError;
     if (err) { $("saveRes").textContent = "保存失败："+(err.message||""); return; }
-    providers = next.providers; clearDirty();
+    providers = provs; clearDirty();
     // 对照模式靠参考资料提供「本地一侧」，资料关着打开它只会得到一堆「未启用」空卡片
     $("saveRes").textContent = (next.dualMode && !next.refEnabled)
       ? "✓ 已保存。注意：对照模式已开、但参考资料是关的 —— 卡片里不会有本地对照。"
       : "✓ 已保存。";
     setTimeout(() => { if(!dirty) $("saveRes").textContent = ""; }, 5000);
+  });
   });
 }
 

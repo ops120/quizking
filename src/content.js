@@ -561,8 +561,16 @@
           { status: '正在进入试卷页…', loading: true }
         );
       }
-      window.location.href = testpaperUrl;
-      return; // 导航后脚本会重新注入
+      // 只跳同源试卷：iframe src 是页面内容，跨域时跳出去可能把用户带到别处
+      let target = null;
+      try { target = new URL(testpaperUrl, location.href); } catch (e) { target = null; }
+      if (target && target.origin === location.origin) {
+        window.location.href = target.href;
+        return; // 导航后脚本会重新注入
+      }
+      diag('跳过跨域试卷跳转:', target ? target.origin : String(testpaperUrl));
+      setStatus('发现跨域试卷链接，已跳过自动跳转（请手动进入试卷页）', false);
+      return;
     }
 
     if (taskIframe) {
@@ -817,6 +825,13 @@
       } else {
         QuizHighlight?.showPanel('✅ 完成', answered + '/' + snapshot.questions.length + ' 题已答', '');
       }
+    }
+    // 收尾清理：没有待人工/对照项时，把锚点属性从宿主页面移除，
+    // 避免长期污染站点 DOM（需要人工定位时保留，用完下次快照也会自动清）
+    if (!manualCount && !dual) {
+      try {
+        targetDoc.querySelectorAll('[data-qku-q]').forEach(el => el.removeAttribute('data-qku-q'));
+      } catch (e) { void e; }
     }
     setStatus(isStopped() ? ('⏹ 已停止：完成 ' + answered + ' 题' +
       (failed ? ('，' + failed + ' 失败') : '') + (manualCount ? ('，' + manualCount + ' 待人工') : '')) : doneText, false);

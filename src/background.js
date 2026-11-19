@@ -53,32 +53,55 @@ function abortInflight() {
   return n;
 }
 
-async function ensureDefaults() {
+// storage 读写 Promise 化（MV3 里回调与 Promise 两种风格混用容易踩坑）
+function storageGet(area, keys) {
   return new Promise(resolve => {
-    chrome.storage.sync.get(Object.keys(DEFAULTS).concat(['providers']), cur => {
-      const patch = {};
-      for (const k of Object.keys(DEFAULTS)) {
-        if (cur[k] === undefined) patch[k] = DEFAULTS[k];
-      }
-
-      const providers = Array.isArray(cur.providers) ? cur.providers : [];
-      if (!providers.length && LLM_DEFAULTS.endpoint && LLM_DEFAULTS.model) {
-        // 仅当开发者临时填入 LLM_DEFAULTS 时才创建默认 provider
-        providers.push({
-          id: 'p1',
-          label: '默认',
-          endpoint: LLM_DEFAULTS.endpoint,
-          apiKey: LLM_DEFAULTS.apiKey || '',
-          model: LLM_DEFAULTS.model,
-          enabled: true
-        });
-        patch.providers = providers;
-      }
-
-      if (Object.keys(patch).length) chrome.storage.sync.set(patch);
-      resolve({ ...DEFAULTS, ...cur, ...patch, providers });
-    });
+    try { chrome.storage[area].get(keys, res => resolve(res || {})); }
+    catch (e) { resolve({}); }
   });
+}
+
+// provider 里含 API Key：默认只存本机（storage.local），不随 Google 账号云同步。
+// 老版本存在 sync 里的配置会自动迁移过来，并从 sync 删除，避免密钥继续上云。
+async function loadProviders(syncCfg) {
+  const local = await storageGet('local', ['providers']);
+  if (Array.isArray(local.providers) && local.providers.length) return local.providers;
+  const fromSync = Array.isArray(syncCfg && syncCfg.providers) ? syncCfg.providers : [];
+  if (fromSync.length) {
+    try {
+      chrome.storage.local.set({ providers: fromSync });
+      chrome.storage.sync.remove('providers');
+      bgLog('[config] 已把服务商配置（含密钥）从 sync 迁移到 local');
+    } catch (e) { void e; }
+    return fromSync;
+  }
+  return [];
+}
+
+async function ensureDefaults() {
+  const cur = await storageGet('sync', Object.keys(DEFAULTS));
+  const patch = {};
+  for (const k of Object.keys(DEFAULTS)) {
+    if (cur[k] === undefined) patch[k] = DEFAULTS[k];
+  }
+  if (Object.keys(patch).length) {
+    try { chrome.storage.sync.set(patch); } catch (e) { void e; }
+  }
+
+  let providers = await loadProviders(await storageGet('sync', ['providers']));
+  if (!providers.length && LLM_DEFAULTS.endpoint && LLM_DEFAULTS.model) {
+    // 仅当开发者临时填入 LLM_DEFAULTS 时才创建默认 provider
+    providers = [{
+      id: 'p1',
+      label: '默认',
+      endpoint: LLM_DEFAULTS.endpoint,
+      apiKey: LLM_DEFAULTS.apiKey || '',
+      model: LLM_DEFAULTS.model,
+      enabled: true
+    }];
+    try { chrome.storage.local.set({ providers }); } catch (e) { void e; }
+  }
+  return { ...DEFAULTS, ...cur, ...patch, providers };
 }
 
 // 生成对外安全的配置副本：剔除 apiKey 与内部 llm* 键
@@ -292,11 +315,8 @@ async function askAll(payload, onItem) {
     items[i] = item;
     if (onItem) { try { onItem(item); } catch(e) { void e; } }
   }));
-  // 挂在数组上的旁路字段：保持返回类型不变，其它调用点无需改动。
-  // 对照模式要用命中段落原文，普通通道不读它。
-  items.__refHits = injected.hits || [];
-  items.__refCount = refCount;
-  return items;
+  // 显式返回命中资料（对照模式要原文），不再往数组对象上挂 __refHits 旁路字段
+  return { items, refHits: injected.hits || [], refCount };
 }
 
 // ===== 答案一致性 / 解析 =====
@@ -444,7 +464,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
         // 异步扇出
         askAll(payload, item => pushToTab(tabId, 'aqh/ask-item', { reqId, item }))
-          .then(items => {
+          .then(({ items }) => {
             pushToTab(tabId, 'aqh/ask-finish', { reqId, items, promptMode: cfg.promptMode });
             saveHistoryMany(
               items.filter(it => it.ok).map(it => ({
@@ -484,7 +504,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             : '\n请给出要填入的答案，只输出答案本身。严格JSON：{"answer":"...","reasoning":"简析"}';
         }
 
-        const items = await askAll({ mode: 'text', text: prompt });
+        const { items } = await askAll({ mode: 'text', text: prompt });
         const best = getBestAnswer(items);
         if (!best) return sendResponse({ ok: false, error: '推理失败' });
 
@@ -533,11 +553,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               : '\n请给出要填入的答案，只输出答案本身。严格JSON：{"answer":"...","reasoning":"简析"}';
           }
           try {
-            const items = await askAll({ mode: 'text', text: prompt });
+            const { items, refHits } = await askAll({ mode: 'text', text: prompt });
             const best = getBestAnswer(items);
             const refUsed = (items.find(it => it.refs > 0) || {}).refs || 0;
             // 命中的资料原文（不加工），供页面并排显示；无关题返回空数组
-            refMap[q.index] = toSnippets(items.__refHits, { maxItems: 2, maxChars: 400 });
+            refMap[q.index] = toSnippets(refHits, { maxItems: 2, maxChars: 400 });
             bgLog('题', q.index, '服务商返回:', items.map(it => it.ok ? ('OK(' + (it.ms||0) + 'ms)') : ('FAIL:' + it.error)).join(' | '),
                   refUsed ? ('| 引用资料 ' + refUsed + ' 段') : '');
             if (best) {
