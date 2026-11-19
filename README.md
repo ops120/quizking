@@ -297,6 +297,7 @@ chrome://extensions/
 npm install        # 首次：jsdom
 npm test           # 8 个套件：133 条断言 + 61 题识别回归（基线对比，漂移即失败）
 npm run check      # 全量语法检查（node --check），CI 里与 npm test 一起跑
+# CI：.github/workflows/test.yml（Node 22 / 24，npm ci + npm test）
 ```
 
 | 套件 | 内容 |
