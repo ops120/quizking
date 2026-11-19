@@ -25,3 +25,4 @@ docs/
 *.log
 STATUS.md
 .backup/
+tmp/
