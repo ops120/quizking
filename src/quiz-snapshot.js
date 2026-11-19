@@ -16,6 +16,10 @@ window.QuizSnapshot = (() => {
 
   function clean(t) { return (t || '').trim().replace(/\s+/g, ' '); }
 
+  // 可填写字段的统一选择器：quiz-snapshot 与 answer-executor 必须用同一份，
+  // 否则"第 N 个空"的全局序号会对不上（executor 按这个选择器取第 N 个元素）。
+  const FIELD_SELECTOR = 'input[type=text], input:not([type]), textarea, [contenteditable]:not([contenteditable="false"])';
+
   function buildSelector(el) {
     if (el.id) return '#' + CSS.escape(el.id);
     const path = [];
@@ -135,6 +139,24 @@ window.QuizSnapshot = (() => {
       if (t.length > best.length) best = t;
     });
     return best;
+  }
+
+  // 两个「文本题」是否属于同一道多空题：题干互为前缀 + 共同祖先足够近。
+  // 规则刻意保守——只合并同句多空，避免把两道相邻的独立填空题并成一道。
+  function sameBlankGroup(a, b) {
+    if (!a || !b) return false;
+    if (a._fieldPos === b._fieldPos) return false;
+    const sa = clean(a.stem || '');
+    const sb = clean(b.stem || '');
+    if (sa.length < 4 || sb.length < 4) return false;
+    if (!(sb.startsWith(sa) || sa.startsWith(sb))) return false;
+    try {
+      let p = a._anchor && a._anchor.parentElement;
+      for (let i = 0; i < 3 && p; i++, p = p.parentElement) {
+        if (p.contains(b._anchor)) return true;
+      }
+    } catch (e) { void e; }
+    return false;
   }
 
   // 去掉被其它候选包含的"父块"，只保留最具体的题目容器（避免把整页当一题）
@@ -432,6 +454,7 @@ window.QuizSnapshot = (() => {
       if (bad.test(t)) return false;
       return /[？?。.：:；;]|_{2,}|＿{2,}|^\s*[（(]?\d{1,3}[.、)）]|请|简述|说明|论述|分析|解释|计算|翻译|写作|改错/.test(t);
     };
+    const allFields = Array.from(doc.querySelectorAll(FIELD_SELECTOR));
     const candidates = Array.from(doc.querySelectorAll(
       'textarea, [contenteditable="true"], [contenteditable=""], input[type=text], input:not([type])'
     )).filter(el => {
@@ -454,11 +477,22 @@ window.QuizSnapshot = (() => {
         anchor = p;
       }
       const rich = input.tagName === 'TEXTAREA' || input.getAttribute('contenteditable') !== null;
-      const stem = firstPrefixText(input, new Set(), doc.body);
-      if (!stemOk(stem)) return;                          // 题干不像题目：判为噪声（评论区/校验框）
+      let stem = firstPrefixText(input, new Set(), doc.body);
+      // 同一父元素下还有别的输入框 → 很可能是"一句话多个空"的多空题。
+      // 这类题的题干常常是英文片段（没有中文标点/下划线），不能按噪声丢掉，
+      // 改用最近的容器文本当题干。
+      const siblingFields = allFields.filter(f => f !== input && f.parentElement === input.parentElement);
+      const multiBlank = siblingFields.length > 0;
+      if (!stemOk(stem)) {
+        if (!multiBlank) return;                          // 题干不像题目：判为噪声（评论区/校验框）
+        stem = clean((anchor.textContent || '')) || stem;
+      }
       questions.push({
         index: 0, type: rich ? 'short_answer' : 'fill_blank',
-        stem: stem || '', options: [], order: '', score: '', _anchor: anchor
+        stem: stem || '', options: [], order: '', score: '', _anchor: anchor,
+        // 该输入框在「页面所有可填写字段」里的全局序号：答案执行器靠它精确定位，
+        // 即使题目容器锚点被 SPA 重渲染冲掉也不会把多个空的答案都写进第一个框。
+        _fieldPos: allFields.indexOf(input)
       });
     });
     return questions;
@@ -550,11 +584,70 @@ window.QuizSnapshot = (() => {
     // 重新编号 + 重打锚点（索引变了 data-qku-q 必须跟着变，徽标才插得对）+ 剥离 DOM 引用
     // 注意：不能按锚点去重——平铺结构（题干和选项同层、无 per-question 容器）下，
     // 多道题共用同一个祖先锚点是正常现象，去重会把 3 道题合并成 1 道（实测踩过）。
+    // ===== 多空题合并 =====
+    // splitByTextInputs 是「一个输入框一道题」，同一句子里有 2 个空时会被拆成两道，
+    // 模型拿到的是同一句子的两段前缀，容易把整句塞进一个空。这里把相邻且同组的
+    // 文本题合并回一道，并记录每个空的全局位置，交给执行器按顺序分别填写。
+    const isTextFieldQ = (q) => (q.type === 'fill_blank' || q.type === 'short_answer')
+      && typeof q._fieldPos === 'number' && q._fieldPos >= 0;
+    const grouped = [];
+    const consumed = new Set();
+    for (let i = 0; i < merged.length; i++) {
+      if (consumed.has(i)) continue;
+      const q = merged[i];
+      if (!isTextFieldQ(q)) { grouped.push([q]); continue; }
+      const group = [q];
+      for (let j = i + 1; j < merged.length && group.length < 4; j++) {
+        const n = merged[j];
+        if (!isTextFieldQ(n) || !sameBlankGroup(q, n)) break;
+        group.push(n);
+        consumed.add(j);
+      }
+      grouped.push(group);
+    }
+
     const out = [];
     // 再清一次：字母/radio 策略在切题时也打过锚点，其中有些并不是最终题锚点。
     // 不清就会留下同号重复锚点，findQuestionRoot 取到哪一个全看文档序。
     try { doc.querySelectorAll('[data-qku-q]').forEach(el => el.removeAttribute('data-qku-q')); } catch(e) {}
-    merged.forEach(q => {
+    grouped.forEach(group => {
+      let q;
+      if (group.length > 1) {
+        const blanks = group.slice().sort((a, b) => a._fieldPos - b._fieldPos);
+        const stem = blanks.reduce((s, b) => ((b.stem || '').length > s.length ? b.stem : s), '');
+        q = {
+          type: blanks.every(b => b.type === 'short_answer') ? 'short_answer' : 'fill_blank',
+          stem,
+          options: [],
+          order: '',
+          score: '',
+          _anchor: blanks[0]._anchor,
+          blankPositions: blanks.map(b => b._fieldPos)
+        };
+        debug.mergedBlanks = (debug.mergedBlanks || 0) + (blanks.length - 1);
+      } else {
+        q = group[0];
+        if (isTextFieldQ(q)) q.blankPositions = [q._fieldPos];
+      }
+      // 容器策略识别出的填空/简答题也要补上「空位」信息：
+      // 之前只有 splitByTextInputs 出来的题带 blankPositions，容器题拿到 root 后
+      // 仍然只会填第一个输入框（多空题必错）。
+      if ((q.type === 'fill_blank' || q.type === 'short_answer')
+          && !Array.isArray(q.blankPositions) && q._anchor) {
+        try {
+          const globalFields = Array.from(doc.querySelectorAll(FIELD_SELECTOR));
+          const inside = [];
+          q._anchor.querySelectorAll(FIELD_SELECTOR).forEach(f => {
+            const p = globalFields.indexOf(f);
+            if (p >= 0 && !inside.includes(p)) inside.push(p);
+          });
+          if (!inside.length) {
+            const self = globalFields.indexOf(q._anchor);
+            if (self >= 0) inside.push(self);
+          }
+          if (inside.length) q.blankPositions = inside;
+        } catch (e) { void e; }
+      }
       q.index = out.length;
       try {
         if (q._anchor !== doc.body && q._anchor !== doc.documentElement) {
@@ -562,6 +655,8 @@ window.QuizSnapshot = (() => {
         }
       } catch(e) {}
       delete q._anchor;
+      delete q._fieldPos;
+      q.blankCount = Array.isArray(q.blankPositions) ? q.blankPositions.length : 1;
       out.push(q);
     });
     lastCollectDebug = debug;
@@ -626,5 +721,5 @@ window.QuizSnapshot = (() => {
     } catch(e) { return null; }
   }
 
-  return { takeSnapshot, findTestpaperIframe, findTaskIframe, buildSelector, visible, findQuestionRoot, findQuestionRoots };
+  return { takeSnapshot, findTestpaperIframe, findTaskIframe, buildSelector, visible, findQuestionRoot, findQuestionRoots, FIELD_SELECTOR };
 })();

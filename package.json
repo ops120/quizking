@@ -4,10 +4,11 @@
   "type": "module",
   "description": "QuizKing 本地测试脚手架（不参与扩展打包）",
   "scripts": {
-    "test": "node tests/run.mjs && node tests/refs.test.mjs && node tests/manual-queue.test.mjs && node tests/dual.test.mjs",
+    "test": "node tests/run.mjs && node tests/refs.test.mjs && node tests/manual-queue.test.mjs && node tests/dual.test.mjs && node tests/executor.test.mjs",
     "test:refs": "node tests/refs.test.mjs",
     "test:queue": "node tests/manual-queue.test.mjs",
-    "test:dual": "node tests/dual.test.mjs"
+    "test:dual": "node tests/dual.test.mjs",
+    "test:executor": "node tests/executor.test.mjs"
   },
   "devDependencies": {
     "jsdom": "^30.1.3",

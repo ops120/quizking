@@ -494,6 +494,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           prompt += isMulti
             ? '\n这是多选题。请输出所有正确选项字母（如 AB 或 A,B），JSON：{"answer":"A,C","reasoning":"简析"}'
             : '\n请只输出答案选项字母（如 A），严格JSON格式：{"answer":"A","reasoning":"简析"}';
+        } else {
+          const blanks = Number(question.blankCount) || 1;
+          prompt += blanks > 1
+            ? '\n本题有 ' + blanks + ' 个空，请按顺序给出每个空的答案并用 | 分隔，只输出这些答案本身。'
+              + '严格JSON：{"answer":"答案1|答案2","reasoning":"简析"}'
+            : '\n请给出要填入的答案，只输出答案本身。严格JSON：{"answer":"...","reasoning":"简析"}';
         }
 
         const items = await askAll({ mode: 'text', text: prompt });
@@ -537,6 +543,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             prompt += isMulti
               ? '\n这是多选题。输出所有正确选项字母（如 A,C），严格JSON：{"answer":"A,C","reasoning":"简析"}'
               : '\n只输出选项字母（如 A），严格JSON：{"answer":"A","reasoning":"简析"}';
+          } else {
+            const blanks = Number(q.blankCount) || 1;
+            prompt += blanks > 1
+              ? '\n本题有 ' + blanks + ' 个空，请按顺序给出每个空的答案并用 | 分隔，只输出这些答案本身。'
+                + '严格JSON：{"answer":"答案1|答案2","reasoning":"简析"}'
+              : '\n请给出要填入的答案，只输出答案本身。严格JSON：{"answer":"...","reasoning":"简析"}';
           }
           try {
             const items = await askAll({ mode: 'text', text: prompt });

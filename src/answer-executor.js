@@ -54,6 +54,95 @@ window.AnswerExecutor = (() => {
     return false;
   }
 
+  // 可填写字段选择器：必须与 quiz-snapshot 的 FIELD_SELECTOR 完全一致，
+  // 否则「第 N 个空」的全局序号会对不上。
+  const FIELD_SEL_FALLBACK = 'input[type=text], input:not([type]), textarea, [contenteditable]:not([contenteditable="false"])';
+  function fieldSelector() { return (qs().FIELD_SELECTOR) || FIELD_SEL_FALLBACK; }
+
+  function isCE(el) {
+    return !!el && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA'
+      && typeof el.getAttribute === 'function'
+      && el.getAttribute('contenteditable') != null
+      && String(el.getAttribute('contenteditable')).toLowerCase() !== 'false';
+  }
+
+  function allFields(doc) {
+    const d = doc || document;
+    try {
+      return Array.from(d.querySelectorAll(fieldSelector()))
+        .filter(e => !(e.closest && e.closest('.qku-answer-mark')));
+    } catch (e) { return []; }
+  }
+
+  // React/Vue 受控组件的 value tracker 只认「原生 setter + input 事件」；
+  // 直接 el.value = x 会被框架判定为"值没变"，下次重渲染又把值清掉（填空实战踩过）。
+  function setNativeValue(el, text) {
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    let done = false;
+    try {
+      const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+      if (desc && desc.set) { desc.set.call(el, text); done = true; }
+    } catch (e) { void e; }
+    if (!done) { try { el.value = text; } catch (e) { void e; } }
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+
+  // 富文本（Quill / ProseMirror 等）认 execCommand 的输入事件；
+  // 直接覆盖 textContent 会让编辑器内部状态与 DOM 不一致，部分编辑器会整块丢字。
+  function setRichText(el, text) {
+    try { el.focus && el.focus(); } catch (e) { void e; }
+    const d = el.ownerDocument || document;
+    try {
+      const sel = d.getSelection && d.getSelection();
+      if (sel) {
+        const range = d.createRange();
+        range.selectNodeContents(el);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      if (d.execCommand && d.execCommand('insertText', false, text)) {
+        try {
+          const sel2 = d.getSelection();
+          const r2 = d.createRange();
+          r2.selectNodeContents(el);
+          r2.collapse(false);
+          sel2.removeAllRanges();
+          sel2.addRange(r2);
+        } catch (e) { void e; }
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      }
+    } catch (e) { void e; }
+    el.textContent = text;
+    try {
+      const d2 = el.ownerDocument || document;
+      const sel = d2.getSelection && d2.getSelection();
+      const range = d2.createRange();
+      range.selectNodeContents(el);
+      range.collapse(false);
+      if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+    } catch (e) { void e; }
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+
+  // 多空题：模型按 "a|b" 返回；兼容逗号/分号/顿号分隔，以及"恰好两个词"的兜底
+  function splitBlankAnswers(raw, count) {
+    const s = String(raw || '').trim();
+    if (count <= 1 || !s) return [s];
+    let parts = s.split(/\s*[|｜]\s*/).filter(Boolean);
+    if (parts.length < count) parts = s.split(/\s*[;；,，、]\s*/).filter(Boolean);
+    if (parts.length < count && count === 2) {
+      const w = s.split(/\s+/).filter(Boolean);
+      if (w.length === 2) parts = w;
+    }
+    if (parts.length < count) parts = [s];
+    return parts;
+  }
+
   // 完整事件序列（兼容受控组件），点击未生效时补发
   function dispatchClickSequence(el, doc) {
     const d = doc || document;
@@ -145,45 +234,40 @@ window.AnswerExecutor = (() => {
       case 'short_answer': {
         const text = answer.answer || '';
         if (!text) return false;
-        // 限定在题目容器内找输入框：原逻辑用全局第一个 input，多道填空题会全部填进第一题的框。
-        // 题目容器由 quiz-snapshot 打的 data-qku-q 锚点定位；找不到时再退回全局第一个（兼容）。
-        let root = null;
-        try { root = qs().findQuestionRoot && qs().findQuestionRoot(doc, question.index); } catch(e) {}
-        const scope = (root && root !== doc.body) ? root : doc;
-        // 输入框候选：原生 input/textarea + contenteditable 富文本框（如 jutiku 简答框）
-        const CE_SEL = 'input[type=text], input:not([type]), textarea, [contenteditable]:not([contenteditable="false"])';
-        const candidates = Array.from(scope.querySelectorAll(CE_SEL))
-          .filter(e => !(e.closest && e.closest('.qku-answer-mark')));
-        const input = candidates[0] || doc.querySelector(CE_SEL);
-        if (!input) return false;
-        // contenteditable 富文本：非表单元素，靠 textContent + input 事件写入
-        const isCE = input.tagName !== 'INPUT' && input.tagName !== 'TEXTAREA'
-          && input.getAttribute('contenteditable') != null
-          && input.getAttribute('contenteditable').toLowerCase() !== 'false';
-        qh().highlightElement && qh().highlightElement(buildSelector(input), doc);
-        qh().showPanel && qh().showPanel('⌨ 填入', text.substring(0, 30), reason);
-        if (!dryRun) {
-          try { input.focus && input.focus(); } catch(e) {}
-          if (isCE) {
-            input.textContent = text;
-            // 光标移到末尾，避免后续输入覆盖
-            try {
-              const d = doc || document;
-              const range = d.createRange(); const so = d.getSelection && d.getSelection();
-              range.selectNodeContents(input); range.collapse(false);
-              if (so) { so.removeAllRanges(); so.addRange(range); }
-            } catch(e) {}
-            input.dispatchEvent(new Event('input', { bubbles: true }));
-            input.dispatchEvent(new Event('change', { bubbles: true }));
-          } else {
-            input.value = text;
-            input.dispatchEvent(new Event('input', { bubbles: true }));
-            input.dispatchEvent(new Event('change', { bubbles: true }));
-          }
+        const fields = allFields(doc);
+        // 优先按「全局空位」精确取框：即使题目锚点被 SPA 重渲染冲掉，
+        // 也不会把每道填空题的答案都写进页面第一个输入框。
+        const positions = Array.isArray(question.blankPositions) ? question.blankPositions : null;
+        let targets = [];
+        if (positions && positions.length) {
+          targets = positions.map(p => fields[p]).filter(Boolean);
         }
-        // 简单验证：写入后内容非空（填空无法比对内容，至少确认写入成功）
-        const written = isCE ? (input.textContent || '').trim() : (input.value || '').trim();
-        return !dryRun ? written.length > 0 : true;
+        if (!targets.length) {
+          let root = null;
+          try { root = qs().findQuestionRoot && qs().findQuestionRoot(doc, question.index); } catch (e) { void e; }
+          const scope = (root && root !== doc.body) ? root : doc;
+          targets = allFields(scope);
+          if (!targets.length) targets = fields;
+        }
+        if (!targets.length) return false;
+
+        const count = Math.max(1, question.blankCount || targets.length);
+        const values = splitBlankAnswers(text, count);
+        let allOk = true;
+        for (let i = 0; i < Math.min(targets.length, count); i++) {
+          const input = targets[i];
+          const val = values[i] !== undefined ? values[i] : values[values.length - 1];
+          qh().highlightElement && qh().highlightElement(buildSelector(input), doc);
+          qh().showPanel && qh().showPanel('⌨ 填入', String(val || '').substring(0, 30), reason);
+          if (dryRun) continue;
+          if (!val) { allOk = false; continue; }
+          try { input.focus && input.focus(); } catch (e) { void e; }
+          if (isCE(input)) setRichText(input, val);
+          else setNativeValue(input, val);
+          const written = isCE(input) ? (input.textContent || '').trim() : (input.value || '').trim();
+          if (!written) allOk = false;
+        }
+        return dryRun ? true : allOk;
       }
 
       default:

@@ -6,7 +6,7 @@
 [![Manifest V3](https://img.shields.io/badge/manifest-V3-3563ff)](#)
 [![Chrome 114+](https://img.shields.io/badge/chrome-114%2B-4285f4)](#)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
-[![Tests](https://img.shields.io/badge/tests-4%20suites%20green-3ddc84)](#测试)
+[![Tests](https://img.shields.io/badge/tests-5%20suites%20green-3ddc84)](#测试)
 
 ---
 
@@ -289,7 +289,7 @@ chrome://extensions/
 
 ```bash
 npm install        # 首次：jsdom
-npm test           # 4 个套件：71 条断言 + 61 题识别回归（基线对比，漂移即失败）
+npm test           # 5 个套件：93 条断言 + 61 题识别回归（基线对比，漂移即失败）
 ```
 
 | 套件 | 内容 |
@@ -298,6 +298,7 @@ npm test           # 4 个套件：71 条断言 + 61 题识别回归（基线对
 | `tests/refs.test.mjs` | BM25 切块、分词、检索、注入提示词（19 条断言） |
 | `tests/manual-queue.test.mjs` | 需人工队列的去重/移除/排序/脏数据（21 条断言） |
 | `tests/dual.test.mjs` | 对照卡片渲染、按钮回调、四种资料状态、推理失败态（31 条断言） |
+| `tests/executor.test.mjs` | 作答执行器：原生/自绘控件点击校验、原生 setter 写入、多空题按空位分别填写、锚点丢失不串框、富文本、dryRun（22 条断言） |
 
 `tests/fixtures/` 放页面快照。`jutiku-real.html` 取自真实试卷页（133 KB、46 题），入库前已脱敏：CSRF token 与 `data-userpaper` 账号记录号都换成了固定假值，见 `tests/fixtures/README.md`。重新抓取快照时记得再脱敏一遍。
 
