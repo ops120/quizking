@@ -3,6 +3,7 @@
  * service worker：命令路由 / LLM 并行请求 / 存储 / 自动答题编排
  */
 import { indexDocuments, search, buildRefPrompt, buildFullRefPrompt, toSnippets } from './refs.js';
+import { fetchWithRetry } from './net-util.js';
 
 const DEFAULTS = {
   temperature: 0.1,
@@ -10,7 +11,6 @@ const DEFAULTS = {
   systemPrompt: '你是一个严谨的解题助手。输出严格JSON：{"answer":"答案","reasoning":"解析"}。只输出JSON，不要其他文字。',
   promptMode: 'reason',
   saveHistory: true,
-  autoSubmit: false,
   autoDelay: 300,
   autoBatch: 5,
   silentMode: false,
@@ -42,6 +42,15 @@ const LLM_DEFAULTS = {
 
 // 需要从下发给 content/popup 的配置中剔除的敏感/内部键
 const PRIVATE_CFG_KEYS = ['llmEndpoint', 'llmModel', 'llmApiKey'];
+
+// 在途请求的 AbortController：用户点「停止」时统一取消，不再继续消耗额度/填页面
+const INFLIGHT = new Set();
+function abortInflight() {
+  let n = 0;
+  INFLIGHT.forEach(c => { try { c.abort(); n++; } catch (e) { void e; } });
+  INFLIGHT.clear();
+  return n;
+}
 
 async function ensureDefaults() {
   return new Promise(resolve => {
@@ -106,13 +115,20 @@ async function callProvider(provider, payload, cfg, opts) {
   const ctrl = new AbortController();
   const timeoutMs = opts.timeoutMs || 45000;
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  INFLIGHT.add(ctrl);   // 「停止」时统一 abort
 
   try {
-    const res = await fetch(url, {
+    // 默认重试 1 次（共 2 次尝试）：批量答题时一次 429/5xx 抖动不该直接丢掉整道题。
+    const res = await fetchWithRetry(fetch, url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + provider.apiKey },
       body: JSON.stringify(body),
       signal: ctrl.signal
+    }, {
+      retries: Number(cfg?.llmRetries ?? 1),
+      baseDelayMs: 500,
+      maxDelayMs: 3000,
+      onRetry: (info) => bgLog('LLM 重试', info.attempt, '次，延迟', info.delay + 'ms，原因:', info.error?.message || '')
     });
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
@@ -128,7 +144,10 @@ async function callProvider(provider, payload, cfg, opts) {
       throw new Error('无法连接 API 端点（网络/代理中断或网关临时不可用）');
     }
     throw e;
-  } finally { clearTimeout(timer); }
+  } finally {
+    clearTimeout(timer);
+    INFLIGHT.delete(ctrl);
+  }
 }
 
 function parseAnswer(raw) {
@@ -280,7 +299,15 @@ async function askAll(payload, onItem) {
 }
 
 // ===== 答案一致性 =====
-function normAnswer(s) { return String(s||'').trim().toUpperCase().replace(/\s+/g, ''); }
+// 归一化答案用于投票：大小写/空白/常见标点都不该影响"是否同一个答案"
+// （模型常把 "A" 写成 "A."，不归一化会把同一个答案拆成两票）
+function normAnswer(s) {
+  return String(s || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '')
+    .replace(/[.。,，、；;：:！!？?（）()"'“”‘’【】\[\]]/g, '');
+}
 
 // 把 "A,C" / "AC" 解析为去重后的选项下标数组（重复字母会导致重复点击=取消已选，必须去重）
 function lettersToIndices(clean, optionCount) {
@@ -429,6 +456,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           })),
           note: hits.length ? ('命中 ' + hits.length + ' 段') : '未命中：这段文字与资料相关度太低，答题时不会注入资料'
         });
+      }
+
+      // 停止：取消所有在途 LLM 请求
+      if (msg.type === 'aqh/stop') {
+        const aborted = abortInflight();
+        bgLog('收到停止指令，已取消在途请求', aborted, '个');
+        return sendResponse({ ok: true, aborted });
       }
 
       // 状态更新（content.js 静默模式下推送）

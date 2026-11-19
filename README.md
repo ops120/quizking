@@ -6,7 +6,7 @@
 [![Manifest V3](https://img.shields.io/badge/manifest-V3-3563ff)](#)
 [![Chrome 114+](https://img.shields.io/badge/chrome-114%2B-4285f4)](#)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
-[![Tests](https://img.shields.io/badge/tests-5%20suites%20green-3ddc84)](#测试)
+[![Tests](https://img.shields.io/badge/tests-7%20suites%20green-3ddc84)](#测试)
 
 ---
 
@@ -160,6 +160,12 @@ chrome://extensions/
 
 ---
 
+### 运行控制与重试
+
+- **暂停 / 停止**：popup 里有「⏸ 暂停/继续」和「⏹ 停止」。停止是**终态**——会取消 background 中所有在途的 LLM 请求（`AbortController`），执行流在每个可中断点（批之间、每题之间）立即退出，不会出现"点了停止还在继续点页面"。
+- **LLM 重试**：单次调用遇到 429 / 408 / 425 / 5xx / 网络异常会自动重试 1 次（500ms → 1000ms 指数退避 + 抖动）；4xx 与用户取消不重试。重试次数可用 `llmRetries` 调整。
+- **多空题**：同一句多个空会合并成一道题，按 `blankPositions` 分别填写，答案用 `|` 分隔（兼容逗号/空格兜底）。
+
 ## 架构
 
 ```
@@ -289,7 +295,8 @@ chrome://extensions/
 
 ```bash
 npm install        # 首次：jsdom
-npm test           # 5 个套件：98 条断言 + 61 题识别回归（基线对比，漂移即失败）
+npm test           # 7 个套件：124 条断言 + 61 题识别回归（基线对比，漂移即失败）
+npm run check      # 全量语法检查（node --check），CI 里与 npm test 一起跑
 ```
 
 | 套件 | 内容 |
@@ -299,6 +306,8 @@ npm test           # 5 个套件：98 条断言 + 61 题识别回归（基线对
 | `tests/manual-queue.test.mjs` | 需人工队列的去重/移除/排序/脏数据（21 条断言） |
 | `tests/dual.test.mjs` | 对照卡片渲染、按钮回调、四种资料状态、推理失败态（31 条断言） |
 | `tests/executor.test.mjs` | 作答执行器：原生/自绘控件点击校验、原生 setter 写入、多空题按空位分别填写、锚点丢失不串框、富文本、dryRun（27 条断言） |
+| `tests/net-util.test.mjs` | 重试策略：429/5xx/网络错误重试、4xx 不重试、AbortError 立刻抛出、指数退避（12 条断言） |
+| `tests/run-control.test.mjs` | 暂停/停止/复位状态机，停止是终态、停止后 pause/resume 无效（14 条断言） |
 
 `tests/fixtures/` 放页面快照。`jutiku-real.html` 取自真实试卷页（133 KB、46 题），入库前已脱敏：CSRF token 与 `data-userpaper` 账号记录号都换成了固定假值，见 `tests/fixtures/README.md`。重新抓取快照时记得再脱敏一遍。
 

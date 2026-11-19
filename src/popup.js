@@ -11,6 +11,8 @@ document.addEventListener("DOMContentLoaded", () => {
         ? { type: "aqh/show-fab" }
         : (k === "pause")
         ? { type: "aqh/pause-toggle" }
+        : (k === "stop")
+        ? { type: "aqh/stop" }
         : { type: "aqh/capture", payload: { kind: k } };
       chrome.tabs.sendMessage(tab.id, msg, res => {
         if (chrome.runtime.lastError) { $("status").textContent = "当前页面不可用"; return; }
@@ -23,6 +25,9 @@ document.addEventListener("DOMContentLoaded", () => {
         if (k === "pause" && res && typeof res.paused === "boolean") {
           $("status").textContent = res.paused ? "⏸ 已暂停" : "▶ 已继续";
         }
+        if (k === "stop") {
+          $("status").textContent = res && res.stopped ? "⏹ 已停止" : "停止指令已发送";
+        }
         if (k === "selection" && res && res.found === false) {
           $("status").textContent = "未选中文本";
         }
@@ -31,6 +36,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
       });
       if (k === "auto") $("status").textContent = "🤖 自动答题中…";
+      else if (k === "stop") $("status").textContent = "⏹ 正在停止…";
       else if (k === "detect") $("status").textContent = "🔍 检测中…";
       else if (k !== "show-fab" && k !== "pause" && k !== "selection" && k !== "badge-toggle") $("status").textContent = "已发送：" + k;
     });

@@ -714,7 +714,9 @@ window.QuizSnapshot = (() => {
       .filter(visible)
       .filter(el => {
         const t = clean(el.textContent || el.value || '');
-        return submitRe.test(t) || el.matches('button[type=submit], input[type=submit], [data-submit], .submit, #submit');
+        // 只认明确的交卷语义 + 显式标记；不再笼统匹配 button[type=submit]
+        // （搜索框/下一步按钮常是这个类型，误报会让"交卷已拦截"的提示不可信）
+        return submitRe.test(t) || el.matches('[data-submit], .submit, #submit, [data-test-submit]');
       })
       .map((el, i) => ({ index: i, text: clean(el.textContent || el.value), selector: buildSelector(el) }));
 

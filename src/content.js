@@ -11,6 +11,11 @@
   let activeReq = null;
   let autoAnswering = false;
   let paused = false;
+  // 运行控制状态机（run-control.js，可单测）：暂停 + 停止。
+  // 缺失该脚本时退化为本文件的 paused 变量，且没有"停止"能力。
+  const control = (window.RunControl && window.RunControl.create) ? window.RunControl.create() : null;
+  function isStopped() { return !!(control && control.stopped); }
+  function isPaused() { return control ? control.paused : paused; }
 
   // ===== 工具函数 =====
   function log(...a) { try { console.log('[qku]', ...a); } catch(e) {} }
@@ -491,6 +496,7 @@
     }
     autoAnswering = true;
     paused = false; // 每次启动重置暂停状态，避免上次残留导致无限等待
+    if (control) control.reset(); // 停止是终态，新一次运行必须显式复位
     try {
       await autoAnswerInner();
     } catch (e) {
@@ -647,6 +653,7 @@
 
     for (let batchStart = 0; batchStart < qs.length; batchStart += batchSize) {
       await waitIfPaused();
+      if (isStopped()) break;
       const batch = qs.slice(batchStart, batchStart + batchSize);
       const batchEnd = Math.min(batchStart + batchSize, qs.length);
       setStatus('推理第 ' + (batchStart+1) + '-' + batchEnd + '/' + qs.length + ' 题…', true);
@@ -685,6 +692,7 @@
       // 逐题点击（点击必须串行，避免 UI 冲突）
       for (let j = 0; j < batch.length; j++) {
         await waitIfPaused();
+        if (isStopped()) break;
         const q = batch[j];
         const res = answerMap[q.index];
         if (!silent) QuizHighlight?.showPanel('🖱 第 ' + (q.index+1) + ' 题', q.stem.substring(0, 60), '');
@@ -808,7 +816,8 @@
         QuizHighlight?.showPanel('✅ 完成', answered + '/' + snapshot.questions.length + ' 题已答', '');
       }
     }
-    setStatus(doneText, false);
+    setStatus(isStopped() ? ('⏹ 已停止：完成 ' + answered + ' 题' +
+      (failed ? ('，' + failed + ' 失败') : '') + (manualCount ? ('，' + manualCount + ' 待人工') : '')) : doneText, false);
     // 有失败/待人工的题就把诊断信息直接渲染出来（force 绕过静默模式），不必去翻控制台
     if (manualCount || failed > 0) {
       diag('结果: ' + (dual ? ('待选择 ' + awaiting) : (answered + ' 成功')) + ' / ' + failed + ' 失败',
@@ -866,16 +875,32 @@
     return show;
   }
 
-  // ===== 暂停/继续自动答题 =====
+  // ===== 暂停/继续/停止自动答题 =====
   function togglePause() {
+    if (control) {
+      const p = control.togglePause();
+      if (autoAnswering) setStatus(p ? '⏸ 已暂停，点击「暂停/继续」恢复' : '▶ 继续作答…', false);
+      return p;
+    }
     paused = !paused;
     if (autoAnswering) setStatus(paused ? '⏸ 已暂停，点击「暂停/继续」恢复' : '▶ 继续作答…', false);
     return paused;
   }
 
+  // 停止：终态。已发出的请求由 background 统一 abort，执行流在每个可中断点退出。
+  function stopAutoAnswer() {
+    if (control) control.stop();
+    paused = false;
+    if (autoAnswering) setStatus('⏹ 已停止（已作答题目保留在页面上）', false);
+    try { callBg('aqh/stop', {}); } catch (e) { void e; }
+    return true;
+  }
+
   async function waitIfPaused() {
-    // 仅在自动答题进行中响应暂停；若已被取消/结束则立即放行，避免无限空转
-    while (paused && autoAnswering) {
+    // 仅在自动答题进行中响应暂停；停止则立即返回，由调用方判断并退出
+    for (;;) {
+      if (isStopped() || !autoAnswering) return;
+      if (!isPaused()) return;
       setStatus('⏸ 已暂停，等待继续…', false);
       await sleep(400);
     }
@@ -1106,6 +1131,10 @@
     if (msg.type === 'aqh/pause-toggle') {
       const p = togglePause();
       return sendResponse({ ok: true, paused: p });
+    }
+    if (msg.type === 'aqh/stop') {
+      const stopped = stopAutoAnswer();
+      return sendResponse({ ok: true, stopped });
     }
     if (msg.type === 'aqh/close') { closeBubble(); return sendResponse({ ok: true }); }
     if (msg.type === 'aqh/ping') return sendResponse({ ok: true });

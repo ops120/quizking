@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "QuizKing Ultimate · 答题王终极版",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "自动答题助手 — 检测题目 + LLM推理 + 自动点击 + 视觉反馈 + 交卷拦截",
   "homepage_url": "https://github.com/ops120/quizking",
   "minimum_chrome_version": "114",
@@ -36,7 +36,7 @@
   },
   "content_scripts": [{
     "matches": ["<all_urls>"],
-    "js": ["quiz-snapshot.js", "highlight.js", "answer-executor.js", "answer-badge.js", "manual-queue.js", "content.js"],
+    "js": ["quiz-snapshot.js", "highlight.js", "answer-executor.js", "answer-badge.js", "manual-queue.js", "run-control.js", "content.js"],
     "css": ["bubble.css"],
     "run_at": "document_idle",
     "all_frames": true
