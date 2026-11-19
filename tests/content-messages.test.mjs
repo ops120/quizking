@@ -82,8 +82,7 @@ console.log('== 其它消息不应抛错 ==');
 {
   for (const type of ['aqh/ping', 'aqh/close', 'aqh/show-fab']) {
     let threw = null;
-    let out = null;
-    try { out = send({ type }).out; } catch (e) { threw = e; }
+    try { send({ type }); } catch (e) { threw = e; }
     ok(!threw, type + ' 不抛错', threw && threw.message);
   }
 }

@@ -6,7 +6,7 @@
 [![Manifest V3](https://img.shields.io/badge/manifest-V3-3563ff)](#)
 [![Chrome 114+](https://img.shields.io/badge/chrome-114%2B-4285f4)](#)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
-[![Tests](https://img.shields.io/badge/tests-11%20suites%20green-3ddc84)](#测试)
+[![Tests](https://img.shields.io/badge/tests-12%20suites%20green-3ddc84)](#测试)
 
 ---
 
@@ -296,9 +296,11 @@ chrome://extensions/
 
 ```bash
 npm install        # 首次：jsdom
-npm test           # 11 个套件：182 条断言 + 61 题识别回归（基线对比，漂移即失败）
-npm run check      # 全量语法检查（node --check），CI 里与 npm test 一起跑
-# CI：.github/workflows/test.yml（Node 22 / 24，npm ci + npm test）
+npm test           # 12 个套件：197 条断言 + 61 题识别回归（基线对比，漂移即失败）
+npm run lint       # ESLint（只做未定义变量/重复声明/不可达代码等“会出事”的规则）
+npm run check      # 全量语法检查（node --check）
+npm run pack       # 打包 dist/quizking-ultimate-<version>.zip（Node 实现，跨平台零依赖）
+# CI：.github/workflows/test.yml（Node 22/24：npm ci → lint → check → test → pack）
 ```
 
 | 套件 | 内容 |
@@ -314,6 +316,7 @@ npm run check      # 全量语法检查（node --check），CI 里与 npm test �
 | `tests/answer-parse.test.mjs` | 答案解析与投票：normAnswer 归一化、多选字母去重、单选字母/文本兜底、平票取最早（22 条断言） |
 | `tests/recognition-nesting.test.mjs` | 嵌套容器去重：fieldset 包多题时保留内层题目容器，不会被合并成一道（5 条断言） |
 | `tests/message-contract.test.mjs` | 消息契约：content/options/popup 发出的每个消息类型，在 background/content 都有 handler；popup 按钮映射齐全（21 条断言） |
+| `tests/pack.test.mjs` | 打包产物：zip 可解析、manifest.json 在根目录、必要文件齐全、没混入调试文件（15 条断言） |
 
 `tests/fixtures/` 放页面快照。`jutiku-real.html` 取自真实试卷页（133 KB、46 题），入库前已脱敏：CSRF token 与 `data-userpaper` 账号记录号都换成了固定假值，见 `tests/fixtures/README.md`。重新抓取快照时记得再脱敏一遍。
 

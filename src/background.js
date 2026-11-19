@@ -4,7 +4,7 @@
  */
 import { indexDocuments, search, buildRefPrompt, buildFullRefPrompt, toSnippets } from './refs.js';
 import { fetchWithRetry } from './net-util.js';
-import { normAnswer, lettersToIndices, resolveSingleIndex, getBestAnswer } from './answer-parse.js';
+import { lettersToIndices, resolveSingleIndex, getBestAnswer } from './answer-parse.js';
 
 const DEFAULTS = {
   temperature: 0.1,
@@ -27,10 +27,6 @@ const DEFAULTS = {
   refTopK: 4,            // 每题最多引用几段
   refMaxChars: 2400      // 注入的资料总字数上限（控制 token 成本）
 };
-
-// 参考资料容量上限（chrome.storage.local 默认配额约 10MB，按 UTF-16 存储，留足余量）
-const REF_MAX_DOC_CHARS = 600000;
-const REF_MAX_TOTAL_CHARS = 2400000;
 
 // ===== 配置管理 =====
 // LLM 服务商统一在选项页手动填写（providers[]），此处不再内置任何默认密钥。
@@ -482,46 +478,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return;   // 已 sendResponse；后续结果通过 aqh/ask-item / aqh/ask-finish 推送
       }
 
-      // ===== 自动答题：逐题推理+返回答案 =====
-      if (msg.type === 'aqh/auto-answer') {
-        const question = msg.payload;
-        const active = activeProviders(await ensureDefaults());
-        if (!active.length) return sendResponse({ ok: false, error: '未配置LLM' });
-
-        const isMulti = question.type === 'multi_choice';
-        let prompt = question.stem + '\n';
-        if (question.options?.length) {
-          prompt += '\n选项:\n';
-          question.options.forEach((o, i) => prompt += String.fromCharCode(65 + i) + '. ' + o.text + '\n');
-          prompt += isMulti
-            ? '\n这是多选题。请输出所有正确选项字母（如 AB 或 A,B），JSON：{"answer":"A,C","reasoning":"简析"}'
-            : '\n请只输出答案选项字母（如 A），严格JSON格式：{"answer":"A","reasoning":"简析"}';
-        } else {
-          const blanks = Number(question.blankCount) || 1;
-          prompt += blanks > 1
-            ? '\n本题有 ' + blanks + ' 个空，请按顺序给出每个空的答案并用 | 分隔，只输出这些答案本身。'
-              + '严格JSON：{"answer":"答案1|答案2","reasoning":"简析"}'
-            : '\n请给出要填入的答案，只输出答案本身。严格JSON：{"answer":"...","reasoning":"简析"}';
-        }
-
-        const { items } = await askAll({ mode: 'text', text: prompt });
-        const best = getBestAnswer(items);
-        if (!best) return sendResponse({ ok: false, error: '推理失败' });
-
-        // 解析答案
-        const answerClean = best.answer.trim().toUpperCase().replace(/[^A-E,]/g, '');
-        if (isMulti) {
-          const optionIndices = lettersToIndices(answerClean, question.options?.length || 0);
-          sendResponse({ ok: true, answer: best.answer, reasoning: best.reasoning, optionIndices, isMulti: true, items });
-        } else {
-          const optionIndex = resolveSingleIndex(best.answer, question.options);
-          if (optionIndex < 0) {
-            return sendResponse({ ok: false, error: '答案无法解析为选项：' + JSON.stringify(best.answer).slice(0, 80) });
-          }
-          sendResponse({ ok: true, answer: best.answer, reasoning: best.reasoning, optionIndex, isMulti: false, items });
-        }
-        return true;
-      }
+      // （单题通道 aqh/auto-answer 已移除：content 统一走 batch）
 
       // 批量自动答题——返回所有答案
       if (msg.type === 'aqh/auto-answer-batch') {
