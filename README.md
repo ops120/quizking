@@ -6,7 +6,7 @@
 [![Manifest V3](https://img.shields.io/badge/manifest-V3-3563ff)](#)
 [![Chrome 114+](https://img.shields.io/badge/chrome-114%2B-4285f4)](#)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
-[![Tests](https://img.shields.io/badge/tests-7%20suites%20green-3ddc84)](#测试)
+[![Tests](https://img.shields.io/badge/tests-8%20suites%20green-3ddc84)](#测试)
 
 ---
 
@@ -295,7 +295,7 @@ chrome://extensions/
 
 ```bash
 npm install        # 首次：jsdom
-npm test           # 7 个套件：124 条断言 + 61 题识别回归（基线对比，漂移即失败）
+npm test           # 8 个套件：133 条断言 + 61 题识别回归（基线对比，漂移即失败）
 npm run check      # 全量语法检查（node --check），CI 里与 npm test 一起跑
 ```
 
@@ -308,6 +308,7 @@ npm run check      # 全量语法检查（node --check），CI 里与 npm test �
 | `tests/executor.test.mjs` | 作答执行器：原生/自绘控件点击校验、原生 setter 写入、多空题按空位分别填写、锚点丢失不串框、富文本、dryRun（27 条断言） |
 | `tests/net-util.test.mjs` | 重试策略：429/5xx/网络错误重试、4xx 不重试、AbortError 立刻抛出、指数退避（12 条断言） |
 | `tests/run-control.test.mjs` | 暂停/停止/复位状态机，停止是终态、停止后 pause/resume 无效（14 条断言） |
+| `tests/content-messages.test.mjs` | content 消息层集成：pause-toggle 双向、aqh/stop 应答并通知 background、停止后暂停无效、其它消息不抛错（9 条断言） |
 
 `tests/fixtures/` 放页面快照。`jutiku-real.html` 取自真实试卷页（133 KB、46 题），入库前已脱敏：CSRF token 与 `data-userpaper` 账号记录号都换成了固定假值，见 `tests/fixtures/README.md`。重新抓取快照时记得再脱敏一遍。
 

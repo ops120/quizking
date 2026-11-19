@@ -139,6 +139,25 @@ async function testProvider(card) {
   const apiKey = (card.querySelector(".p-key").value||"").trim();
   const model = (card.querySelector(".p-model").value||"").trim()||PROVIDER_DEFAULTS.model;
   if (!apiKey) { status.textContent = "缺少 API Key"; status.classList.remove("ok"); return; }
+  // 明文端点会把 API Key 直接暴露在网络上：本机回环允许，其余必须 HTTPS
+  try {
+    const u = new URL(endpoint);
+    const localHost = /^(localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1\]|::1)$/i.test(u.hostname);
+    if (u.protocol !== "https:" && !localHost) {
+      status.textContent = "⚠ 该端点是 HTTP 明文，API Key 会被中间人看到；请改用 https://（本机回环除外）";
+      status.classList.remove("ok");
+      return;
+    }
+    if (!/^https?:$/.test(u.protocol)) {
+      status.textContent = "端点协议不支持：" + u.protocol;
+      status.classList.remove("ok");
+      return;
+    }
+  } catch (e) {
+    status.textContent = "端点格式不正确：" + (e && e.message || e);
+    status.classList.remove("ok");
+    return;
+  }
   status.textContent = "测试中…"; status.classList.remove("ok");
   try {
     const res = await fetch(endpoint.replace(/\/$/,"")+"/chat/completions",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+apiKey},body:JSON.stringify({model,temperature:0,messages:[{role:"system",content:"只输出 OK"},{role:"user",content:"ping"}]})});
