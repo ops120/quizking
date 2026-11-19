@@ -146,6 +146,8 @@ window.QuizSnapshot = (() => {
   function sameBlankGroup(a, b) {
     if (!a || !b) return false;
     if (a._fieldPos === b._fieldPos) return false;
+    // 同一个多空容器里 → 直接同组（比题干前缀判断更可靠）
+    if (a._blankHost && a._blankHost === b._blankHost) return true;
     const sa = clean(a.stem || '');
     const sb = clean(b.stem || '');
     if (sa.length < 4 || sb.length < 4) return false;
@@ -479,17 +481,31 @@ window.QuizSnapshot = (() => {
       const rich = input.tagName === 'TEXTAREA' || input.getAttribute('contenteditable') !== null;
       let stem = firstPrefixText(input, new Set(), doc.body);
       // 同一父元素下还有别的输入框 → 很可能是"一句话多个空"的多空题。
-      // 这类题的题干常常是英文片段（没有中文标点/下划线），不能按噪声丢掉，
-      // 改用最近的容器文本当题干。
+      // 这类题的题干常常是英文片段（没有中文标点/下划线），不能按噪声丢掉。
       const siblingFields = allFields.filter(f => f !== input && f.parentElement === input.parentElement);
       const multiBlank = siblingFields.length > 0;
+      let blankHost = null;
       if (!stemOk(stem)) {
         if (!multiBlank) return;                          // 题干不像题目：判为噪声（评论区/校验框）
-        stem = clean((anchor.textContent || '')) || stem;
+        // 向上找一个既有文本、又能包住同组空的容器：它同时充当题干来源和合并依据
+        let host = input.parentElement;
+        for (let up = 0; up < 4 && host && host !== doc.body; up++, host = host.parentElement) {
+          const t = clean(host.textContent || '');
+          if (t.length >= 4) { stem = t; blankHost = host; break; }
+        }
+        if (!stem) return;                                // 连文本都没有，确实是噪声
+      } else if (multiBlank) {
+        blankHost = input.parentElement;
+        try {
+          let p = input.parentElement;
+          for (let up = 0; up < 4 && p && p !== doc.body; up++, p = p.parentElement) {
+            if (allFields.some(f => f !== input && p.contains(f))) { blankHost = p; break; }
+          }
+        } catch (e) { void e; }
       }
       questions.push({
         index: 0, type: rich ? 'short_answer' : 'fill_blank',
-        stem: stem || '', options: [], order: '', score: '', _anchor: anchor,
+        stem: stem || '', options: [], order: '', score: '', _anchor: anchor, _blankHost: blankHost,
         // 该输入框在「页面所有可填写字段」里的全局序号：答案执行器靠它精确定位，
         // 即使题目容器锚点被 SPA 重渲染冲掉也不会把多个空的答案都写进第一个框。
         _fieldPos: allFields.indexOf(input)
@@ -558,7 +574,14 @@ window.QuizSnapshot = (() => {
     // 合并 + 按文档顺序排序
     const DP_F = (typeof Node !== 'undefined' && Node.DOCUMENT_POSITION_FOLLOWING) || 4;
     const DP_P = (typeof Node !== 'undefined' && Node.DOCUMENT_POSITION_PRECEDING) || 2;
-    const merged = base.concat(textQ).filter(q => q._anchor);
+    // 容器策略退化到「整页当一题」（anchor=body）时，若按输入框切出了更细的题，
+    // 就用细分结果，否则同一批输入框会被算两遍（body 一题 + 文本题一题）。
+    let baseFinal = base;
+    if (textQ.length && base.length === 1 && base[0]._anchor === doc.body) {
+      baseFinal = [];
+      debug.bodyFallbackReplaced = true;
+    }
+    const merged = baseFinal.concat(textQ).filter(q => q._anchor);
     merged.sort((a, b) => {
       try {
         const pos = a._anchor.compareDocumentPosition(b._anchor);
@@ -610,6 +633,16 @@ window.QuizSnapshot = (() => {
     // 再清一次：字母/radio 策略在切题时也打过锚点，其中有些并不是最终题锚点。
     // 不清就会留下同号重复锚点，findQuestionRoot 取到哪一个全看文档序。
     try { doc.querySelectorAll('[data-qku-q]').forEach(el => el.removeAttribute('data-qku-q')); } catch(e) {}
+    // 全局字段表只算一次：以前在每道填空题里各自 querySelectorAll 一遍，
+    // 题多 + 输入框多时是 O(题数 × 字段数) 的重复扫描。
+    let globalFieldsCache = null;
+    const globalFields = () => {
+      if (!globalFieldsCache) {
+        try { globalFieldsCache = Array.from(doc.querySelectorAll(FIELD_SELECTOR)); }
+        catch (e) { globalFieldsCache = []; }
+      }
+      return globalFieldsCache;
+    };
     grouped.forEach(group => {
       let q;
       if (group.length > 1) {
@@ -621,7 +654,7 @@ window.QuizSnapshot = (() => {
           options: [],
           order: '',
           score: '',
-          _anchor: blanks[0]._anchor,
+          _anchor: blanks[0]._blankHost || blanks[0]._anchor,
           blankPositions: blanks.map(b => b._fieldPos)
         };
         debug.mergedBlanks = (debug.mergedBlanks || 0) + (blanks.length - 1);
@@ -635,14 +668,14 @@ window.QuizSnapshot = (() => {
       if ((q.type === 'fill_blank' || q.type === 'short_answer')
           && !Array.isArray(q.blankPositions) && q._anchor) {
         try {
-          const globalFields = Array.from(doc.querySelectorAll(FIELD_SELECTOR));
+          const fields = globalFields();
           const inside = [];
           q._anchor.querySelectorAll(FIELD_SELECTOR).forEach(f => {
-            const p = globalFields.indexOf(f);
+            const p = fields.indexOf(f);
             if (p >= 0 && !inside.includes(p)) inside.push(p);
           });
           if (!inside.length) {
-            const self = globalFields.indexOf(q._anchor);
+            const self = fields.indexOf(q._anchor);
             if (self >= 0) inside.push(self);
           }
           if (inside.length) q.blankPositions = inside;
@@ -656,7 +689,13 @@ window.QuizSnapshot = (() => {
       } catch(e) {}
       delete q._anchor;
       delete q._fieldPos;
+      delete q._blankHost;   // DOM 引用不能进 postMessage（结构化克隆会失败）
       q.blankCount = Array.isArray(q.blankPositions) ? q.blankPositions.length : 1;
+      // 记录快照时的字段总数：执行时若字段数变了（动态表单增删行），
+      // 全局空位序号会整体错位，此时宁可退回锚点定位也不要填错框。
+      if (q.type === 'fill_blank' || q.type === 'short_answer') {
+        q.fieldCount = globalFields().length;
+      }
       out.push(q);
     });
     lastCollectDebug = debug;

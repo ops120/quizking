@@ -47,6 +47,18 @@ console.log('== 快照：同一句两个空合并成一道多空题 ==');
   ok(JSON.stringify(q.blankPositions) === '[0,1]', '记录了两个空的全局位置', JSON.stringify(q.blankPositions));
 }
 
+console.log('== 快照：无题目容器的页面也要识别多空题 ==');
+{
+  // 没有 .question 之类容器，只能走 splitByTextInputs 的路径
+  const { window } = makeDom('<div><span>We must </span><input type="text">' +
+    '<span> the </span><input type="text"><span>.</span></div>');
+  const snap = window.QuizSnapshot.takeSnapshot(window.document);
+  const fillQs = snap.questions.filter(q => q.type === 'fill_blank');
+  ok(fillQs.length === 1, '拆题路径上两个空合并成 1 道题', fillQs.length);
+  ok(fillQs[0] && fillQs[0].blankCount === 2, 'blankCount = 2', fillQs[0] && fillQs[0].blankCount);
+  ok(fillQs[0] && String(fillQs[0].stem || '').length > 0, '题干不为空（用同组容器文本兜底）', fillQs[0] && JSON.stringify(fillQs[0].stem));
+}
+
 console.log('== 选择题：原生控件 / 自绘控件 ==');
 {
   const { doc, AE } = makeDom('<form><label id="lb"><input type="radio" name="q1" value="a"></label>' +
@@ -110,6 +122,18 @@ console.log('== 锚点丢失时：不同题仍各填各的框 ==');
     { answer: 'BBB', reasoning: '' }, { dryRun: false, doc });
   ok(doc.querySelector('#q1').value === 'AAA', '第 1 题写入自己的框', doc.querySelector('#q1').value);
   ok(doc.querySelector('#q2').value === 'BBB', '第 2 题写入自己的框（没有串到第一个）', doc.querySelector('#q2').value);
+}
+
+console.log('== 动态表单：字段数变化时不用过期空位 ==');
+{
+  const { doc, AE } = makeDom('<div><input id="a" type="text"></div><div><input id="b" type="text"></div>');
+  // 快照时有 3 个字段，执行时页面只剩 2 个 → 空位序号不可信，应退回锚点/范围定位
+  await AE.executeAnswer(
+    { index: 0, type: 'fill_blank', stem: 'x', options: [], blankPositions: [1], blankCount: 1, fieldCount: 3 },
+    { answer: 'FRESH', reasoning: '' }, { dryRun: false, doc });
+  ok(doc.querySelector('#a').value === 'FRESH', '过期空位被忽略，回退到范围定位（第一个框）',
+    doc.querySelector('#a').value + '/' + doc.querySelector('#b').value);
+  ok(doc.querySelector('#b').value === '', '没有按过期序号写进第 2 个框', doc.querySelector('#b').value);
 }
 
 console.log('== 富文本（contenteditable）==');

@@ -237,7 +237,11 @@ window.AnswerExecutor = (() => {
         const fields = allFields(doc);
         // 优先按「全局空位」精确取框：即使题目锚点被 SPA 重渲染冲掉，
         // 也不会把每道填空题的答案都写进页面第一个输入框。
-        const positions = Array.isArray(question.blankPositions) ? question.blankPositions : null;
+        let positions = Array.isArray(question.blankPositions) ? question.blankPositions : null;
+        // 动态表单可能增删输入框：字段总数对不上时，全局序号已不可信，退回锚点定位
+        if (positions && question.fieldCount && fields.length !== question.fieldCount) {
+          positions = null;
+        }
         let targets = [];
         if (positions && positions.length) {
           targets = positions.map(p => fields[p]).filter(Boolean);
