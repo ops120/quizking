@@ -1,6 +1,6 @@
 // net-util 单测：重试策略必须"该重试的重试、不该重试的立刻失败"。
 // 用法：node tests/net-util.test.mjs
-import { fetchWithRetry, isRetryableStatus, isRetryableError } from '../src/net-util.js';
+import { fetchWithRetry, isRetryableStatus, isRetryableError, endpointError, chatCompletionsUrl } from '../src/net-util.js';
 
 let pass = 0, fail = 0;
 function ok(cond, name, extra) {
@@ -78,6 +78,16 @@ console.log('== 退避与回调 ==');
   ok(delays.length === 2 && delays[0] === 100 && delays[1] === 200, '退避按 100→200 指数增长', JSON.stringify(delays));
   ok(retried === 2, '每次重试都回调 onRetry', retried);
 }
+
+
+console.log('== 端点安全校验 ==');
+ok(endpointError('https://api.example.com/v1') === '', 'HTTPS 端点通过');
+ok(endpointError('http://localhost:11434/v1') === '', '本机回环 HTTP 允许');
+ok(endpointError('http://api.example.com/v1').includes('HTTP 明文'), '公网 HTTP 被拒绝');
+ok(endpointError('') === 'API 端点为空', '空端点被拒绝');
+ok(endpointError('ftp://x') !== '', '非 http(s) 协议被拒绝');
+ok(chatCompletionsUrl('https://api.example.com/v1/') === 'https://api.example.com/v1/chat/completions', '普通端点自动拼路径');
+ok(chatCompletionsUrl('https://api.example.com/v1/chat/completions') === 'https://api.example.com/v1/chat/completions', '已含完整路径不重复拼接');
 
 console.log('');
 if (fail) { console.log('----- ' + pass + ' 通过 / ' + fail + ' 失败 -----'); process.exit(1); }

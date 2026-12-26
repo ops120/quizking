@@ -15,7 +15,7 @@ document.addEventListener("DOMContentLoaded", () => {
         ? { type: "aqh/stop" }
         : { type: "aqh/capture", payload: { kind: k } };
       chrome.tabs.sendMessage(tab.id, msg, res => {
-        if (chrome.runtime.lastError) { $("status").textContent = "当前页面不可用"; return; }
+        if (chrome.runtime.lastError) { $("status").textContent = "当前页面不可用（请在 http/https 页面刷新后重试）"; return; }
         if (k === "detect" && res) {
           $("status").textContent = res.message || (res.ok ? "检测完成" : ("检测失败：" + (res.error || "未知")));
         }
@@ -35,16 +35,19 @@ document.addEventListener("DOMContentLoaded", () => {
           $("status").textContent = res.visible ? "答案徽标已显示" : "答案徽标已隐藏";
         }
       });
-      if (k === "auto") $("status").textContent = "🤖 自动答题中…";
-      else if (k === "stop") $("status").textContent = "⏹ 正在停止…";
-      else if (k === "detect") $("status").textContent = "🔍 检测中…";
-      else if (k !== "show-fab" && k !== "pause" && k !== "selection" && k !== "badge-toggle") $("status").textContent = "已发送：" + k;
+      const labelMap = { auto: "🤖 自动答题中…", stop: "⏹ 正在停止…", detect: "🔍 检测中…", visible: "📸 已进入框选，拖动选择区域…" };
+      if (labelMap[k]) $("status").textContent = labelMap[k];
+      else if (k !== "show-fab" && k !== "pause" && k !== "selection" && k !== "badge-toggle") $("status").textContent = "已发送指令";
     });
   });
-  $("opts").addEventListener("click", () => chrome.runtime.openOptionsPage());
+  const optsLink = $("opts");
+  if (optsLink) {
+    optsLink.setAttribute("href", "#");
+    optsLink.addEventListener("click", (e) => { e.preventDefault(); chrome.runtime.openOptionsPage(); });
+  }
 
   chrome.runtime.sendMessage({ type: "aqh/test" }, res => {
-    if (!res || !res.ok) { $("status").textContent = "插件暂未就绪"; return; }
+    if (!res || !res.ok) { $("status").textContent = "插件暂未就绪（请重载扩展后重试）"; return; }
     const n = res.providerCount || 0;
     const docTxt = res.refDocs ? (" · 📚" + res.refDocs) : "";
     // 对照模式影响"会不会自动填"，必须在点「自动答题」之前就能看到

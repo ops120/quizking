@@ -50,10 +50,21 @@ function listEntries(file) {
 let entries = { count: 0, names: [] };
 try { entries = listEntries(zipPath); } catch (e) { ok(false, 'zip 可被解析', e.message); }
 ok(entries.count > 0, 'zip 内含文件', entries.count);
-for (const need of ['manifest.json', 'background.js', 'content.js', 'popup.html', 'options.html',
-  'refs.js', 'run-control.js', 'answer-parse.js', 'net-util.js']) {
-  ok(entries.names.includes(need), 'zip 根目录含 ' + need);
+// 必需文件从 manifest 动态推导：manifest 引用的每个脚本/样式/页面/图标都必须在 zip 里
+const required = new Set(['manifest.json']);
+const addReq = (f) => { if (f) required.add(String(f).replace(/^\.?\//, '')); };
+addReq(manifest.background && manifest.background.service_worker);
+for (const cs of manifest.content_scripts || []) {
+  for (const f of cs.js || []) addReq(f);
+  for (const f of cs.css || []) addReq(f);
 }
+addReq(manifest.action && manifest.action.default_popup);
+addReq(manifest.options_ui && manifest.options_ui.page);
+for (const f of Object.values(manifest.icons || {})) addReq(f);
+for (const need of Array.from(required).sort()) {
+  ok(entries.names.includes(need), 'zip 根目录含 manifest 引用文件 ' + need);
+}
+ok(entries.names.length === entries.count, 'central directory 条目数一致');
 ok(!entries.names.some((n) => n.startsWith('src/') || n.startsWith('../')),
   'zip 内路径没有多套一层 src/', entries.names.slice(0, 3).join(','));
 ok(entries.names.every((n) => !n.endsWith('.map') && !n.endsWith('.DS_Store')), '没有混入调试/系统文件');

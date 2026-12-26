@@ -158,6 +158,31 @@ console.log('== dryRun 不写页面 ==');
   ok(r === true && doc.querySelector('#d1').value === '', 'dryRun 返回 true 但未写入', doc.querySelector('#d1').value);
 }
 
+
+console.log('== 祖先 active 不能当选项已选中（防"当前题容器"假成功）==');
+{
+  const { doc, AE } = makeDom('<div id="q" class="question active">' +
+    '<div id="opt1" class="opt">甲</div>' +
+    '<input type="radio" name="grp"><input type="radio" name="grp"></div>');
+  const r = await AE.clickOption('#opt1', false, doc);
+  ok(r === false, '题目容器带 active 但选项未选中 → 返回 false（不再假成功）', r);
+  const { doc: doc2, AE: AE2 } = makeDom('<div class="option"><div id="opt2" class="opt">乙</div></div>');
+  doc2.querySelector('.option').addEventListener('click', () => doc2.querySelector('.option').classList.add('selected'));
+  const r2 = await AE2.clickOption('#opt2', false, doc2);
+  ok(r2 === true, '选项自身容器出现 selected class 仍能识别为选中', r2);
+}
+
+console.log('== 多空题拆不出足够答案时不重复填 ==');
+{
+  const { doc, AE } = makeDom('<p>We must <input id="b1" type="text"> the <input id="b2" type="text">.</p>');
+  const r = await AE.executeAnswer(
+    { index: 0, type: 'fill_blank', stem: 'x', options: [], blankPositions: [0, 1], blankCount: 2 },
+    { answer: '北京', reasoning: '' }, { dryRun: false, doc });
+  ok(r === false, '只有 1 份答案却要填 2 个空 → 返回失败交人工', r);
+  ok(doc.querySelector('#b1').value === '北京', '第 1 空填入唯一答案', doc.querySelector('#b1').value);
+  ok(doc.querySelector('#b2').value === '', '第 2 空不重复写同一个答案', doc.querySelector('#b2').value);
+}
+
 console.log('');
 if (fail) { console.log('----- ' + pass + ' 通过 / ' + fail + ' 失败 -----'); process.exit(1); }
 console.log('----- ' + pass + ' 全部通过 -----');

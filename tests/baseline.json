@@ -1,26 +1,32 @@
 {
   "contenteditable.html": {
     "questions": 2,
-    "types": "short_answer,short_answer"
+    "types": "short_answer,short_answer",
+    "submitButtons": 0
   },
   "edusoho.html": {
     "questions": 2,
-    "types": "single_choice,multi_choice"
+    "types": "single_choice,multi_choice",
+    "submitButtons": 0
   },
   "jutiku-real.html": {
     "questions": 46,
-    "types": "single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,short_answer,short_answer,short_answer,short_answer,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,short_answer"
+    "types": "single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,short_answer,short_answer,short_answer,short_answer,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,single_choice,short_answer",
+    "submitButtons": 3
   },
   "jutiku-style.html": {
     "questions": 3,
-    "types": "single_choice,single_choice,single_choice"
+    "types": "single_choice,single_choice,single_choice",
+    "submitButtons": 0
   },
   "mixed-sections.html": {
     "questions": 6,
-    "types": "single_choice,single_choice,multi_choice,short_answer,short_answer,short_answer"
+    "types": "single_choice,single_choice,multi_choice,short_answer,short_answer,short_answer",
+    "submitButtons": 0
   },
   "radio-group-zh.html": {
     "questions": 2,
-    "types": "single_choice,single_choice"
+    "types": "single_choice,single_choice",
+    "submitButtons": 0
   }
 }

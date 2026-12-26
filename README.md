@@ -6,7 +6,7 @@
 [![Manifest V3](https://img.shields.io/badge/manifest-V3-3563ff)](#)
 [![Chrome 114+](https://img.shields.io/badge/chrome-114%2B-4285f4)](#)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
-[![Tests](https://img.shields.io/badge/tests-12%20suites%20green-3ddc84)](#测试)
+[![Tests](https://img.shields.io/badge/tests-15%20suites%20green-3ddc84)](#测试)
 
 ---
 
@@ -27,9 +27,9 @@
 | ✨ 视觉反馈 | 自动 | 橙色高亮框 + 虚拟光标 + 右下角面板直播（可关闭） |
 | 💬 行内答案徽标 | 可选 | 在每题下方直接显示答案与解析，popup「答案显隐」随时收起 |
 | 🔒 交卷拦截 | 自动 | 检测提交/交卷按钮，**绝不点击**，仅提示手动确认 |
-| 📋 历史记录 | 自动 | 最近 200 条问答，可查看/清空 |
+| 📋 历史记录 | 自动 | 最近 200 条问答（单次问答与自动答题均入库），可查看/清空 |
 
-**触发方式**：快捷键 / 右键菜单 / 工具栏 popup / 页面右下角浮动「王」按钮
+**触发方式**：快捷键 / 右键菜单 / 工具栏 popup / 页面右下角浮动「王」按钮（默认隐藏，用 popup「王 按钮」召唤）
 
 > **快捷键没反应？** 快捷键若被系统或其他扩展占用，Chrome 会静默丢弃命令——本扩展内置了页面级兜底监听（`Ctrl+Shift+Q/E/F/H`），正常情况下仍可触发。若仍无效，去 `chrome://extensions/shortcuts` 重新绑定即可。
 
@@ -94,7 +94,7 @@ chrome://extensions/
 | 每题延迟 | 300ms | 点击间隔 |
 | Temperature | 0.1 | LLM 推理温度 |
 | 气泡透明度 | 0.95 | 气泡外观 |
-| Prompt 模式 | 答案+解析 | 可切换自定义 prompt |
+| Prompt 模式 | 答案+解析 | 「答案+解析」使用解析 Prompt，「自定义」使用自定义 Prompt，两套提示词分别生效 |
 | 静默模式 | 关 | 开启后不弹气泡，进度只推到 popup 状态栏 |
 | 保存历史 | 开 | 最近 200 条 |
 | 视觉特效 | 开 | 高亮框/虚拟光标/消息面板；关闭后答题照常，只是没有动画 |
@@ -158,12 +158,15 @@ chrome://extensions/
 
 **禁复制页面**（禁止选中文字/右键）可用框选截图，或在气泡内「上传图片」选本地图片。
 
+> 框选时按 `ESC` 或拖动过小 = 取消，不会发送任何截图。
+> 粘贴/拖入图片只在气泡已唤起时接管，避免在邮箱、文档等站点劫持你原有的粘贴行为；单张图片上限 5MB。
+
 ---
 
 ### 运行控制与重试
 
-- **暂停 / 停止**：popup 里有「⏸ 暂停/继续」和「⏹ 停止」。停止是**终态**——会取消 background 中所有在途的 LLM 请求（`AbortController`），执行流在每个可中断点（批之间、每题之间）立即退出，不会出现"点了停止还在继续点页面"。
-- **LLM 重试**：单次调用遇到 429 / 408 / 425 / 5xx / 网络异常会自动重试 1 次（500ms → 1000ms 指数退避 + 抖动）；4xx 与用户取消不重试。重试次数可用 `llmRetries` 调整。
+- **暂停 / 停止**：popup 里有「⏸ 暂停/继续」和「⏹ 停止」。停止是**终态**——会取消当前 tab 在途的 LLM 请求（`AbortController`），执行流在每个可中断点（批之间、每题之间）立即退出，不会出现"点了停止还在继续点页面"；用户主动取消会显示「已取消（用户停止）」，与 45s 超时区分。
+- **LLM 重试**：单次调用遇到 429 / 408 / 425 / 5xx / 网络异常会自动重试 1 次（默认共 2 次尝试，500ms → 1000ms 指数退避 + 抖动）；4xx 与用户取消不重试。
 - **多空题**：同一句多个空会合并成一道题，按 `blankPositions` 分别填写，答案用 `|` 分隔（兼容逗号/空格兜底）。
 
 ## 架构
@@ -258,16 +261,15 @@ chrome://extensions/
 
 ### 推理（background.js）
 
-- `aqh/auto-answer`：单题推理，返回 `{ optionIndex, reasoning }`
-- `aqh/auto-answer-batch`：批量推理，`Promise.all(questions.map(...))` 并行
+- `aqh/auto-answer-batch`：批量推理，`Promise.all(questions.map(...))` 并行（原单题通道已移除，content 统一走 batch）
 - 多 provider **并行扇出** → **多数投票**（对归一化后的答案计数取众数）
-- 答案解析：字母优先，失败则按选项文本模糊匹配；多选支持 `"A,C"` 和 `"AC"`（自动去重）
+- 答案解析：选择/判断按字母解析（支持 A–J 全部选项，散文式回答只认显式「答案是 X / answer is X / 选 X」），失败再按选项文本匹配；填空/简答走 `isFill` 文本答案通道，不再被误判为「无法解析为选项」；多选题支持 `"A,C"` 和 `"AC"`（自动去重）
 
 ### 执行与验证（answer-executor.js）
 
-- 单选/判断：`el.click()` → **验证选中态**（`checked` / `aria-checked` / 祖先 class）→ 未生效则补发完整事件序列（`mousedown`/`mouseup`/`click` + `PointerEvent`，兼容 React/Vue/Angular）→ 再验证
+- 单选/判断：`el.click()` → **验证选中态**（`checked` / `aria-checked` / 选项自身或最多 2 层选项容器的选中 class；若祖先内含多个选项控件则不认，避免「当前题容器带 active」造成假成功）→ 未生效则补发完整事件序列（`mousedown`/`mouseup`/`click` + `PointerEvent`，兼容 React/Vue/Angular）→ 再验证
 - 多选：逐个处理，返回「是否全部子选项成功」
-- 填空/简答：**限定在题目容器内**找输入框（早期版本会错误地填到全页第一个框），支持 `contenteditable`（写 `textContent` + input 事件 + 光标置尾）
+- 填空/简答：**限定在题目容器内**找输入框（早期版本会错误地填到全页第一个框），支持 `contenteditable`（写 `textContent` + input 事件 + 光标置尾）；多空题按 `blankPositions` 分别填写，答案份数不足时不会把同一个答案重复写进每个空，而是判失败交人工
 - 支持传入 `doc` 参数，在 iframe 文档内定位与点击
 
 > 返回 `true` 表示**真的选中了**，不是「`click()` 没抛异常」。
@@ -282,7 +284,9 @@ chrome://extensions/
 
 ### 安全
 
-- API Key 仅存于本机 `chrome.storage.local`（老版本 sync 里的配置会在首次读取时迁移到 local 并从 sync 删除），`aqh/get-config` 下发前会剔除密钥与内部配置键
+- API Key 仅存于本机 `chrome.storage.local`（老版本 sync 里的配置——含单 provider 的 endpoint/apiKey/model——会在首次读取时迁移到 local 并立即从 sync 删除），`aqh/get-config` 下发前会剔除密钥/端点与内部配置键
+- 公网端点强制 HTTPS（仅本机回环允许 HTTP），保存与运行时各校验一次；完整 `/chat/completions` 地址不会被重复拼接
+- background 消息监听校验 `sender.id === chrome.runtime.id`；已移除无用的 `web_accessible_resources`
 - 只申请 `http://`/`https://` 站点权限（不再匹配 `file://`、`chrome://` 等），降低权限面
 - 提交/交卷按钮**只检测不点击**
 - 所有外部注入文本均经 `escapeHtml()` 转义
@@ -296,7 +300,7 @@ chrome://extensions/
 
 ```bash
 npm install        # 首次：jsdom
-npm test           # 12 个套件：197 条断言 + 61 题识别回归（基线对比，漂移即失败）
+npm test           # 15 个套件 + 61 题识别回归（基线对比题数/题型/交卷按钮数，漂移即失败）
 npm run lint       # ESLint（只做未定义变量/重复声明/不可达代码等“会出事”的规则）
 npm run check      # 全量语法检查（node --check）
 npm run pack       # 打包 dist/quizking-ultimate-<version>.zip（Node 实现，跨平台零依赖）
@@ -305,18 +309,21 @@ npm run pack       # 打包 dist/quizking-ultimate-<version>.zip（Node 实现�
 
 | 套件 | 内容 |
 |------|------|
-| `tests/run.mjs` | 识别回归：6 个真实/构造页面共 61 题，与 `tests/baseline.json` 基线对比题数与题型序列，**任何漂移退出码 1**。有意改动识别逻辑后跑 `node tests/run.mjs --update` 刷新基线 |
+| `tests/run.mjs` | 识别回归：6 个真实/构造页面共 61 题，与 `tests/baseline.json` 基线对比题数/题型序列/交卷按钮数，**任何漂移退出码 1**；过滤无命中也会失败，`--update` 采用合并写入不丢其他页面基线 |
 | `tests/refs.test.mjs` | BM25 切块、分词、检索、注入提示词（19 条断言） |
 | `tests/manual-queue.test.mjs` | 需人工队列的去重/移除/排序/脏数据（21 条断言） |
 | `tests/dual.test.mjs` | 对照卡片渲染、按钮回调、四种资料状态、推理失败态（31 条断言） |
-| `tests/executor.test.mjs` | 作答执行器：原生/自绘控件点击校验、原生 setter 写入、多空题按空位分别填写、锚点丢失不串框、富文本、dryRun（27 条断言） |
-| `tests/net-util.test.mjs` | 重试策略：429/5xx/网络错误重试、4xx 不重试、AbortError 立刻抛出、指数退避（12 条断言） |
+| `tests/executor.test.mjs` | 作答执行器：原生/自绘控件点击校验、祖先 active 防假成功、原生 setter 写入、多空题按空位分别填写、答案不足不重复填、锚点丢失不串框、富文本、dryRun（32 条断言） |
+| `tests/net-util.test.mjs` | 重试策略与端点校验：429/5xx/网络错误重试、4xx 不重试、AbortError 立刻抛出、指数退避、HTTPS 强制与路径拼接（19 条断言） |
 | `tests/run-control.test.mjs` | 暂停/停止/复位状态机，停止是终态、停止后 pause/resume 无效（14 条断言） |
 | `tests/content-messages.test.mjs` | content 消息层集成：pause-toggle 双向、aqh/stop 应答并通知 background、停止后暂停无效、默认静默（10 条断言） |
-| `tests/answer-parse.test.mjs` | 答案解析与投票：normAnswer 归一化、多选字母去重、单选字母/文本兜底、平票取最早（22 条断言） |
+| `tests/answer-parse.test.mjs` | 答案解析与投票：normAnswer 归一化、多选字母去重、单选 A–J/文本兜底、散文不刮字母、填空/简答分流、空答案不投票、平票取最早（35 条断言） |
 | `tests/recognition-nesting.test.mjs` | 嵌套容器去重：fieldset 包多题时保留内层题目容器，不会被合并成一道（5 条断言） |
 | `tests/message-contract.test.mjs` | 消息契约：content/options/popup 发出的每个消息类型，在 background/content 都有 handler；popup 按钮映射齐全（21 条断言） |
-| `tests/pack.test.mjs` | 打包产物：zip 可解析、manifest.json 在根目录、必要文件齐全、没混入调试文件（15 条断言） |
+| `tests/pack.test.mjs` | 打包产物：zip 可解析、manifest.json 在根目录、manifest 引用的每个文件齐全、没混入调试文件（22 条断言） |
+| `tests/prompt-util.test.mjs` | Prompt 模式选择：reason/custom 分别使用解析/自定义提示词与缺省回退（5 条断言） |
+| `tests/options.test.mjs` | 设置页：字段回填/保存往返（含 inlineBadge 不被重置）、明文 HTTP 端点拒绝保存、旧版 sync 密钥迁移清理、默认温度（32 条断言） |
+| `tests/background-batch.test.mjs` | background 集成（chrome 内存桩）：sender 校验、get-config 脱敏、填空/简答走 isFill、6 选项多选解析、运行时 HTTPS 拦截、自动答题写历史（11 条断言） |
 
 `tests/fixtures/` 放页面快照。`jutiku-real.html` 取自真实试卷页（133 KB、46 题），入库前已脱敏：CSRF token 与 `data-userpaper` 账号记录号都换成了固定假值，见 `tests/fixtures/README.md`。重新抓取快照时记得再脱敏一遍。
 
@@ -325,7 +332,7 @@ npm run pack       # 打包 dist/quizking-ultimate-<version>.zip（Node 实现�
 ## 调试
 
 ```bash
-node --check src/*.js          # 语法检查
+npm run check                  # 全量语法检查（跨平台，Windows cmd 也能跑）
 npm test                       # 本地回归
 ```
 
@@ -346,12 +353,12 @@ npm test                       # 本地回归
 脚本注入顺序（`manifest.json` 的 `content_scripts`）：
 
 ```
-quiz-snapshot → highlight → answer-executor → answer-badge → manual-queue → content
+quiz-snapshot → highlight → answer-executor → answer-badge → manual-queue → run-control → content
 ```
 
-`manual-queue.js` 必须在 `content.js` 之前；缺失时会降级为「清单功能不可用」并在诊断里报错，答题主流程不受影响。
+`manual-queue.js`、`run-control.js` 必须在 `content.js` 之前；缺失时会分别降级为「清单功能不可用」/「没有停止能力」并在诊断里报错，答题主流程不受影响。
 
-`refs.js` 是 ES module，只被 `background.js` import，同时也被 `tests/refs.test.mjs` 直接 import——所以它保持纯函数、零浏览器 API。
+`refs.js` / `answer-parse.js` / `net-util.js` / `prompt-util.js` 是 ES module，被 `background.js` import，也各自被测试直接 import——所以它们保持纯函数、零浏览器 API。
 
 ---
 
@@ -359,7 +366,7 @@ quiz-snapshot → highlight → answer-executor → answer-badge → manual-queu
 
 - **BM25 是词法检索，换个说法就不命中。** 问「哪首诗写了月亮」召不回「床前明月光」。当前对「照资料答题」够用（题干与资料用词高度重合）；要补可加同义词表，或接 embedding 做混合检索。
 - **平铺结构下多题共用锚点**：题干与选项完全同层、没有 per-question 容器时，只有最后一题能拿到锚点，对照卡片只能插一个。真实 jutiku 页面是 46 题 46 锚点，不受影响。
-- 多选题答案若模型返回空数组，会走到"点击未生效"的降级路径。
+- 多选题未解析出任何选项字母，或填空答案拆不出足够空位数，会判为失败并进入「需手动处理」清单，不会静默错点/重复填。
 - **超长列表页**：宽选择器（`.item` / `li`）命中超过 600 个时只扫描前 600 个，保证检测不会把页面卡死；极长列表末尾的题可能识别不到。
 - **多个空的答案本身含逗号**（如 `北京,上海` 作为一个空的内容）：仅在 `blankCount>1` 且用逗号分隔时才可能被拆开；分号/竖线分隔无此问题。
 

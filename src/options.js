@@ -4,6 +4,27 @@ const FIELDS = ["providers","temperature","systemPrompt","promptMode","reasoning
 const LEGACY_KEYS = ["endpoint","apiKey","model"];
 const PROVIDER_DEFAULTS = { endpoint: "https://api.openai.com/v1", model: "gpt-4o-mini" };
 const REASONING_PROMPT = '你是一位严谨的解题助手。用户会给你网页上截取的一道题目。请仔细阅读，输出严格的 JSON：{"answer":"...","reasoning":"..."}，不要任何额外文字、不要 markdown 代码块。answer 用最简洁的方式给出最终答案；reasoning 解释关键步骤（中文）。';
+const CUSTOM_PROMPT = '你是一个严谨的解题助手。输出严格JSON：{"answer":"答案","reasoning":"解析"}。只输出JSON，不要其他文字。';
+
+// 与 src/net-util.js 的 endpointError 保持一致（options.js 是普通脚本，不 import module）
+function isLocalHostname(hostname) {
+  return /^(localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1\]|::1)$/i.test(String(hostname || ""));
+}
+function endpointProblem(endpoint) {
+  const ep = String(endpoint || "").trim();
+  if (!ep) return "API 端点为空";
+  let u;
+  try { u = new URL(ep); } catch (e) { return "端点格式不正确（需要 https:// 开头的完整地址）"; }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return "端点协议不支持：" + u.protocol;
+  if (u.protocol === "http:" && !isLocalHostname(u.hostname)) {
+    return "该端点是 HTTP 明文，API Key 会被中间人看到；请改用 https://（本机回环除外）";
+  }
+  return "";
+}
+function completionsUrl(endpoint) {
+  const base = String(endpoint || "").trim().replace(/\/+$/, "");
+  return /\/chat\/completions$/i.test(base) ? base : base + "/chat/completions";
+}
 
 let providers = [], dirty = false;
 function $(id) { return document.getElementById(id); }
@@ -79,9 +100,16 @@ function load() {
       if (!list && Array.isArray(cfg.providers) && cfg.providers.length) {
         list = cfg.providers;
         chrome.storage.local.set({ providers: list });
-        chrome.storage.sync.remove("providers");
+        chrome.storage.sync.remove(["providers", "endpoint", "apiKey", "model"]);
       }
-      if (!list) { const hasLegacy = LEGACY_KEYS.some(k => cfg[k]); list = hasLegacy ? [{ id:"p1",label:"默认",endpoint:cfg.endpoint,apiKey:cfg.apiKey,model:cfg.model,enabled:true }] : []; }
+      if (!list) {
+        const hasLegacy = LEGACY_KEYS.some(k => cfg[k]);
+        if (hasLegacy) {
+          list = [{ id:"p1",label:"默认",endpoint:cfg.endpoint || PROVIDER_DEFAULTS.endpoint,apiKey:cfg.apiKey || "",model:cfg.model || PROVIDER_DEFAULTS.model,enabled:true }];
+          // 迁移同时立刻清掉 sync 里的明文密钥副本，不能等用户点保存
+          try { chrome.storage.local.set({ providers: list }); chrome.storage.sync.remove(LEGACY_KEYS.concat("providers")); } catch (e) { void e; }
+        }
+      }
       if (!list.length) list = []; // 无配置时留空，由用户手动添加服务商
       renderProviders(list);
       fillForm(cfg);
@@ -90,10 +118,11 @@ function load() {
 }
 
 function fillForm(cfg) {
-    $("temperature").value = (cfg.temperature===undefined?0.2:cfg.temperature);
+    $("temperature").value = (cfg.temperature===undefined?0.1:cfg.temperature);
     $("tempV").textContent = Number($("temperature").value).toFixed(1);
-    $("systemPrompt").value = cfg.systemPrompt || REASONING_PROMPT;
+    $("systemPrompt").value = cfg.systemPrompt || CUSTOM_PROMPT;
     $("reasoningPrompt").value = cfg.reasoningPrompt || REASONING_PROMPT;
+    $("inlineBadge").checked = !!cfg.inlineBadge;
     $("bubbleOpacity").value = (cfg.bubbleOpacity===undefined?0.95:cfg.bubbleOpacity);
     $("opaV").textContent = Number($("bubbleOpacity").value).toFixed(2);
     $("saveHistory").checked = (cfg.saveHistory===undefined?true:!!cfg.saveHistory);
@@ -133,6 +162,14 @@ function clearDirty() { dirty=false;$("saveRes").classList.remove("aqh-dirty"); 
 
 function save() {
   const provs = collectProviders();
+  for (const p of provs) {
+    const err = endpointProblem(p.endpoint);
+    if (err) {
+      $("saveRes").textContent = "保存失败（" + p.label + "）：" + err;
+      $("saveRes").classList.add("aqh-dirty");
+      return;
+    }
+  }
   const next = { temperature:Number($("temperature").value), systemPrompt:$("systemPrompt").value, promptMode:getMode(), reasoningPrompt:$("reasoningPrompt").value, bubbleOpacity:Number($("bubbleOpacity").value), saveHistory:$("saveHistory").checked, autoDelay:parseInt($("autoDelay").value), autoBatch:parseInt($("autoBatch").value), silentMode:!!$("silentMode").checked, visualFx:!!$("visualFx").checked, inlineBadge:!!$("inlineBadge").checked, captureBox:$("captureBox").value, refEnabled:!!$("refEnabled").checked, dualMode:!!$("dualMode").checked, refMode:$("refMode").value, refTopK:parseInt($("refTopK").value), refMaxChars:parseInt($("refMaxChars").value) };
   // 服务商（含 API Key）只存本机；设置项仍走 sync 多设备同步
   chrome.storage.local.set({ providers: provs }, () => {
@@ -158,31 +195,20 @@ async function testProvider(card) {
   const model = (card.querySelector(".p-model").value||"").trim()||PROVIDER_DEFAULTS.model;
   if (!apiKey) { status.textContent = "缺少 API Key"; status.classList.remove("ok"); return; }
   // 明文端点会把 API Key 直接暴露在网络上：本机回环允许，其余必须 HTTPS
-  try {
-    const u = new URL(endpoint);
-    const localHost = /^(localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1\]|::1)$/i.test(u.hostname);
-    if (u.protocol !== "https:" && !localHost) {
-      status.textContent = "⚠ 该端点是 HTTP 明文，API Key 会被中间人看到；请改用 https://（本机回环除外）";
-      status.classList.remove("ok");
-      return;
-    }
-    if (!/^https?:$/.test(u.protocol)) {
-      status.textContent = "端点协议不支持：" + u.protocol;
-      status.classList.remove("ok");
-      return;
-    }
-  } catch (e) {
-    status.textContent = "端点格式不正确：" + (e && e.message || e);
-    status.classList.remove("ok");
-    return;
-  }
+  const epErr = endpointProblem(endpoint);
+  if (epErr) { status.textContent = "⚠ " + epErr; status.classList.remove("ok"); return; }
   status.textContent = "测试中…"; status.classList.remove("ok");
   try {
-    const res = await fetch(endpoint.replace(/\/$/,"")+"/chat/completions",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+apiKey},body:JSON.stringify({model,temperature:0,messages:[{role:"system",content:"只输出 OK"},{role:"user",content:"ping"}]})});
+    const res = await fetch(completionsUrl(endpoint),{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+apiKey},body:JSON.stringify({model,temperature:0,messages:[{role:"system",content:"只输出 OK"},{role:"user",content:"ping"}]})});
     if (!res.ok) throw new Error("HTTP "+res.status);
     await res.json();
     status.textContent = "✓ 连接正常"; status.classList.add("ok");
-  } catch(e) { status.textContent = "失败："+e.message; }
+  } catch(e) {
+    const msg = String(e && e.message || e);
+    status.textContent = /failed to fetch/i.test(msg)
+      ? "失败：无法连接（检查网络/代理，或确认端点地址是否可访问）"
+      : "失败：" + msg + "（检查 API Key / 模型名 / 端点路径）";
+  }
 }
 
 async function testAll() {
@@ -199,13 +225,16 @@ function loadHistory() {
     const box = $("historyBox"); box.innerHTML = "";
     history.forEach(h => {
       const div = document.createElement("div"); div.className = "item";
-      div.innerHTML = '<div><b>'+new Date(h.ts).toLocaleString()+'</b> · <span class="muted">'+escapeHtml(h.provider||"")+" "+escapeHtml(h.model||"")+'</span></div>'+'<div class="muted">问题：'+escapeHtml(h.question||"").slice(0,200)+'</div>'+'<div><b>答案：</b>'+escapeHtml(h.answer||"")+'</div>'+(h.reasoning?'<div class="muted">解析：'+escapeHtml(h.reasoning).slice(0,400)+'</div>':"");
+      div.innerHTML = '<div><b>'+new Date(h.ts).toLocaleString()+'</b> · <span class="muted">'+escapeHtml(h.provider||"")+" "+escapeHtml(h.model||"")+'</span></div>'+'<div class="muted">问题：'+escapeHtml(String(h.question||"").slice(0,200))+'</div>'+'<div><b>答案：</b>'+escapeHtml(h.answer||"")+'</div>'+(h.reasoning?'<div class="muted">解析：'+escapeHtml(String(h.reasoning).slice(0,400))+'</div>':"");
       box.appendChild(div);
     });
   });
 }
 
-function clearHistory() { chrome.storage.local.set({ history: [] }, loadHistory); }
+function clearHistory() {
+  if (!confirm("确定清空全部历史记录？此操作不可撤销。")) return;
+  chrome.storage.local.set({ history: [] }, loadHistory);
+}
 function escapeHtml(s) { return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 
 // ===== 参考资料（本地 Markdown 知识库）=====

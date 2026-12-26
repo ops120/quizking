@@ -56,3 +56,29 @@ export async function fetchWithRetry(fetchImpl, url, opts = {}, retryOpts = {}) 
   }
   throw lastError || new Error('请求失败');
 }
+
+// ===== 端点安全校验 =====
+// 本机回环（Ollama 等本地服务）允许 http；其余必须 https，否则 API Key 明文出网。
+export function isLocalHostname(hostname) {
+  return /^(localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1\]|::1)$/i.test(String(hostname || ''));
+}
+
+// 返回 '' 表示通过；否则返回可给用户看的中文原因
+export function endpointError(endpoint) {
+  const ep = String(endpoint || '').trim();
+  if (!ep) return 'API 端点为空';
+  let u;
+  try { u = new URL(ep); } catch (e) { return '端点格式不正确（需要 https:// 开头的完整地址）'; }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return '端点协议不支持：' + u.protocol;
+  if (u.protocol === 'http:' && !isLocalHostname(u.hostname)) {
+    return '该端点是 HTTP 明文，API Key 会被中间人看到；请改用 https://（本机回环除外）';
+  }
+  return '';
+}
+
+// 规范化 chat completions 地址：用户误粘贴完整路径时不重复拼接
+export function chatCompletionsUrl(endpoint) {
+  const base = String(endpoint || '').trim().replace(/\/+$/, '');
+  if (/\/chat\/completions$/i.test(base)) return base;
+  return base + '/chat/completions';
+}

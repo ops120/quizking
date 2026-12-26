@@ -44,14 +44,14 @@ export default [
   },
   {
     // 扩展里以 ES module 形式加载的脚本
-    files: ['src/background.js', 'src/refs.js', 'src/net-util.js', 'src/answer-parse.js'],
+    files: ['src/background.js', 'src/refs.js', 'src/net-util.js', 'src/answer-parse.js', 'src/prompt-util.js'],
     languageOptions: { ecmaVersion: 2022, sourceType: 'module', globals: BROWSER_GLOBALS },
     rules: BASE_RULES,
   },
   {
     // content script / 选项页 / popup：普通脚本，挂 window 全局
     files: ['src/*.js'],
-    ignores: ['src/background.js', 'src/refs.js', 'src/net-util.js', 'src/answer-parse.js'],
+    ignores: ['src/background.js', 'src/refs.js', 'src/net-util.js', 'src/answer-parse.js', 'src/prompt-util.js'],
     languageOptions: { ecmaVersion: 2022, sourceType: 'script', globals: { ...BROWSER_GLOBALS, module: 'readonly' } },
     rules: BASE_RULES,
   },

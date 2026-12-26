@@ -28,18 +28,6 @@ function crc32(buf) {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-function walk(dir, base = '') {
-  const out = [];
-  for (const name of fs.readdirSync(dir).sort()) {
-    const full = path.join(dir, name);
-    const rel = base ? base + '/' + name : name;
-    const st = fs.statSync(full);
-    if (st.isDirectory()) out.push(...walk(full, rel));
-    else out.push({ rel, full });
-  }
-  return out;
-}
-
 function buildZip(entries) {
   const locals = [];
   const centrals = [];
@@ -110,21 +98,105 @@ if (!fs.existsSync(manifestPath)) {
 }
 const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 const version = manifest.version || '0.0.0';
-const entries = walk(SRC);
-const zipName = 'quizking-ultimate-' + version + '.zip';
-fs.mkdirSync(DIST, { recursive: true });
-const zipPath = path.join(DIST, zipName);
-fs.writeFileSync(zipPath, buildZip(entries));
 
-// ---- 校验：必要文件必须在 zip 里 ----
-const required = ['manifest.json', 'background.js', 'content.js', 'popup.html', 'options.html',
-  'refs.js', 'run-control.js', 'answer-parse.js', 'net-util.js'];
-const names = new Set(entries.map((e) => e.rel));
-const missing = required.filter((r) => !names.has(r));
+// 从 manifest 出发做依赖闭包：只打包扩展真正引用的文件（src 下混入的临时文件不会进包）
+function collectManifestFiles(m) {
+  const out = new Set(['manifest.json']);
+  const add = (f) => {
+    if (!f) return;
+    const clean = String(f).trim().replace(/^\.?\//, '');
+    if (clean && !/^[a-z]+:/i.test(clean) && !clean.startsWith('#')) out.add(clean);
+  };
+  add(m.background && m.background.service_worker);
+  for (const cs of m.content_scripts || []) {
+    for (const f of cs.js || []) add(f);
+    for (const f of cs.css || []) add(f);
+  }
+  add(m.action && m.action.default_popup);
+  add(m.options_ui && m.options_ui.page);
+  add(m.options_page);
+  for (const f of Object.values(m.icons || {})) add(f);
+  for (const war of m.web_accessible_resources || []) {
+    for (const r of war.resources || []) if (r && !String(r).includes('*')) add(r);
+  }
+  return out;
+}
+
+function readTextSafe(full) {
+  try {
+    const buf = fs.readFileSync(full);
+    if (buf.includes(0)) return '';
+    return buf.toString('utf8');
+  } catch (e) { return ''; }
+}
+
+function collectDependencies(initial) {
+  const files = new Set(initial);
+  const queue = Array.from(initial);
+  while (queue.length) {
+    const rel = queue.shift();
+    const full = path.join(SRC, rel);
+    if (!fs.existsSync(full)) continue;
+    const text = readTextSafe(full);
+    if (!text) continue;
+    const refs = [];
+    if (/\.html?$/i.test(rel)) {
+      for (const m of text.matchAll(/(?:src|href)\s*=\s*["']([^"'#]+)["']/gi)) refs.push(m[1]);
+    } else if (/\.m?js$/i.test(rel)) {
+      for (const m of text.matchAll(/(?:from\s*|import\s*\(\s*)["']\.\/([^"']+)["']/g)) refs.push(m[1]);
+    } else if (/\.css$/i.test(rel)) {
+      for (const m of text.matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/gi)) refs.push(m[1]);
+    }
+    for (const raw of refs) {
+      const clean = String(raw).trim().replace(/^\.\//, '').split('?')[0];
+      if (!clean || /^[a-z]+:/i.test(clean) || clean.startsWith('#') || clean.startsWith('/')) continue;
+      const dep = path.posix.normalize(path.posix.join(path.posix.dirname(rel), clean));
+      if (dep.startsWith('..')) continue;
+      if (!files.has(dep)) { files.add(dep); queue.push(dep); }
+    }
+  }
+  return files;
+}
+
+const manifestFiles = collectManifestFiles(manifest);
+const closure = collectDependencies(manifestFiles);
+const entries = Array.from(closure).sort().map(rel => ({ rel, full: path.join(SRC, rel) }));
+const missing = entries.filter(e => !fs.existsSync(e.full)).map(e => e.rel);
 if (missing.length) {
   console.error('[pack] 缺少必要文件: ' + missing.join(', '));
   process.exit(1);
 }
-const kb = Math.round(fs.statSync(zipPath).size / 102.4) / 10;
+
+// 打包前密钥扫描：防止开发调试时把真实 key 留在 LLM_DEFAULTS 等位置随包发布
+const SECRET_PATTERNS = [
+  /sk-[A-Za-z0-9_-]{16,}/g,
+  /Bearer\s+[A-Za-z0-9._-]{20,}/g,
+];
+for (const e of entries) {
+  if (!/\.(js|json|html|css|md|txt)$/i.test(e.rel)) continue;
+  const text = readTextSafe(e.full);
+  for (const re of SECRET_PATTERNS) {
+    re.lastIndex = 0;
+    const m = re.exec(text);
+    if (m) {
+      console.error('[pack] 疑似密钥泄露于 ' + e.rel + ': ' + m[0].slice(0, 10) + '…');
+      process.exit(1);
+    }
+  }
+}
+
+const zipName = 'quizking-ultimate-' + version + '.zip';
+fs.mkdirSync(DIST, { recursive: true });
+const zipPath = path.join(DIST, zipName);
+const zipBuf = buildZip(entries);
+fs.writeFileSync(zipPath, zipBuf);
+// 清掉旧版本产物，避免 dist/ 里堆积过期 zip
+for (const name of fs.readdirSync(DIST)) {
+  if (/^quizking-ultimate-.*\.zip$/.test(name) && name !== zipName) {
+    try { fs.unlinkSync(path.join(DIST, name)); } catch (e) { void e; }
+  }
+}
+const kb = Math.round(zipBuf.length / 102.4) / 10;
 console.log('[pack] OK -> ' + path.relative(ROOT, zipPath));
 console.log('[pack] 文件数: ' + entries.length + ' / 体积: ' + kb + ' KB / 版本: ' + version);
+console.log('[pack] 文件: ' + entries.map(e => e.rel).join(', '));

@@ -31,6 +31,14 @@ window.AnswerExecutor = (() => {
 
   // 验证选项是否真的被选中 —— 这是 P0 修复的核心：
   // 原生 click 对 React/Vue/自绘控件经常"调用了但状态没变"，不验证就会产生假成功。
+  function hasSelectedClass(el) {
+    return !!(el && el.classList && (
+      el.classList.contains('selected') || el.classList.contains('checked') ||
+      el.classList.contains('active') || el.classList.contains('is-active') ||
+      el.classList.contains('is-checked')
+    ));
+  }
+
   function verifySelected(selector, doc) {
     const d = doc || document;
     const el = findEl(d, selector);
@@ -45,12 +53,20 @@ window.AnswerExecutor = (() => {
     // 3) 真正状态在内部 input 上（点的是 label/容器）
     const inner = el.querySelector && el.querySelector('input[type=radio], input[type=checkbox]');
     if (inner && inner.checked) return true;
-    // 4) 自绘控件：祖先出现选中态 class
+    // 4) 自绘控件：只认选项自身及其最多 2 层祖先的选中态 class；
+    //    且该祖先内不能包含多个选项控件（否则可能是"当前题"容器带 active，造成假成功）
+    if (hasSelectedClass(el)) return true;
     let p = el.parentElement;
-    while (p && p !== d.body) {
-      if (p.classList && (p.classList.contains('selected') || p.classList.contains('checked') ||
-          p.classList.contains('active') || p.classList.contains('is-active') || p.classList.contains('is-checked'))) return true;
+    let depth = 0;
+    while (p && p !== d.body && p !== d.documentElement && depth < 2) {
+      if (hasSelectedClass(p)) {
+        const ctrls = p.querySelectorAll
+          ? p.querySelectorAll('input[type=radio], input[type=checkbox], [role=radio], [role=checkbox]')
+          : [];
+        if (!ctrls || ctrls.length <= 1) return true;
+      }
       p = p.parentElement;
+      depth++;
     }
     return false;
   }
@@ -262,9 +278,12 @@ window.AnswerExecutor = (() => {
         const count = Math.max(1, question.blankCount || targets.length);
         const values = splitBlankAnswers(text, count);
         let allOk = true;
-        for (let i = 0; i < Math.min(targets.length, count); i++) {
+        // 多空题但答案拆不出足够份数：绝不把同一个答案重复写进每个空
+        if (count > 1 && values.length < count) allOk = false;
+        if (targets.length < count) allOk = false;
+        for (let i = 0; i < targets.length && i < count; i++) {
           const input = targets[i];
-          const val = values[i] !== undefined ? values[i] : values[values.length - 1];
+          const val = values[i];
           qh().highlightElement && qh().highlightElement(buildSelector(input), doc);
           qh().showPanel && qh().showPanel('⌨ 填入', String(val || '').substring(0, 30), reason);
           if (dryRun) continue;

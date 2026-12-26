@@ -1,7 +1,7 @@
 // answer-parse 单测：模型输出不守格式时，这几段解析是唯一的兜底。
 // 之前埋在 background.js 里零测试，出错就是整题判错，现在锁住语义。
 // 用法：node tests/answer-parse.test.mjs
-import { normAnswer, lettersToIndices, resolveSingleIndex, getBestAnswer } from '../src/answer-parse.js';
+import { normAnswer, lettersToIndices, resolveSingleIndex, resolveQuestionAnswer, getBestAnswer } from '../src/answer-parse.js';
 
 let pass = 0, fail = 0;
 function ok(cond, name, extra) {
@@ -56,6 +56,44 @@ console.log('== getBestAnswer：多路投票 ==');
 
   ok(getBestAnswer([{ ok: false }, { ok: false }]) === null, '全部失败 → null');
   ok(getBestAnswer([]) === null && getBestAnswer(null) === null, '空输入安全');
+}
+
+
+console.log('== 6 个以上选项 / 散文不刮字母 ==');
+{
+  const six = [{ text: '甲' }, { text: '乙' }, { text: '丙' }, { text: '丁' }, { text: '戊' }, { text: '己' }];
+  ok(resolveSingleIndex('F', six) === 5, '6 选项题 F → 5（不再被 A-E 截断）');
+  ok(JSON.stringify(lettersToIndices('A,F', 6)) === '[0,5]', '多选 A,F → [0,5]');
+  ok(resolveSingleIndex('Because A is wrong, the answer is C', six) === 2, '英文解释句能取到显式答案 C');
+  ok(resolveSingleIndex('AB都错，选C', six) === 2, '中文解释句能取到"选C"');
+  ok(resolveSingleIndex('BECAUSE', six) === -1, '纯英文单词不会刮字母误判成 B');
+  ok(JSON.stringify(lettersToIndices('Because A is wrong', 6)) === '[]', '多选不从散文里刮字母');
+}
+
+console.log('== resolveQuestionAnswer：填空/简答不走选项解析 ==');
+{
+  const fill = resolveQuestionAnswer({ type: 'fill_blank', options: [] }, { answer: '北京', reasoning: '首都' });
+  ok(fill.ok === true && fill.isFill === true && fill.answer === '北京', '填空题返回 ok + isFill + 答案文本', JSON.stringify(fill));
+  const sa = resolveQuestionAnswer({ type: 'short_answer', options: [] }, { answer: '要点一；要点二', reasoning: '' });
+  ok(sa.ok === true && sa.isFill === true, '简答题同样返回 ok + isFill', JSON.stringify(sa));
+  const single = resolveQuestionAnswer({ type: 'single_choice', options: [{ text: '甲' }, { text: '乙' }] }, { answer: 'B', reasoning: '' });
+  ok(single.ok === true && single.optionIndex === 1 && single.isMulti === false, '单选仍解析出下标', JSON.stringify(single));
+  const multi = resolveQuestionAnswer({ type: 'multi_choice', options: [{ text: '甲' }, { text: '乙' }, { text: '丙' }] }, { answer: 'A,C', reasoning: '' });
+  ok(multi.ok === true && JSON.stringify(multi.optionIndices) === '[0,2]', '多选仍解析出下标数组', JSON.stringify(multi));
+  const empty = resolveQuestionAnswer({ type: 'fill_blank', options: [] }, { answer: '  ', reasoning: '' });
+  ok(empty.ok === false, '空答案判失败，不进入投票/点击', JSON.stringify(empty));
+  const noOpts = resolveQuestionAnswer({ type: 'single_choice', options: [] }, { answer: 'A', reasoning: '' });
+  ok(noOpts.ok === false, '选择题缺选项判失败而不是误当填空', JSON.stringify(noOpts));
+}
+
+console.log('== 空答案不参与投票 ==');
+{
+  const best = getBestAnswer([
+    { ok: true, answer: '', label: 'empty1' },
+    { ok: true, answer: '  ', label: 'empty2' },
+    { ok: true, answer: 'A', label: 'good' },
+  ]);
+  ok(best && best.label === 'good', '两个空答案不会压过唯一有效答案 A', best && best.label);
 }
 
 console.log('');

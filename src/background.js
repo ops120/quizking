@@ -3,13 +3,15 @@
  * service worker：命令路由 / LLM 并行请求 / 存储 / 自动答题编排
  */
 import { indexDocuments, search, buildRefPrompt, buildFullRefPrompt, toSnippets } from './refs.js';
-import { fetchWithRetry } from './net-util.js';
-import { lettersToIndices, resolveSingleIndex, getBestAnswer } from './answer-parse.js';
+import { fetchWithRetry, endpointError, chatCompletionsUrl } from './net-util.js';
+import { resolveQuestionAnswer, getBestAnswer } from './answer-parse.js';
+import { DEFAULT_SYSTEM_PROMPT, DEFAULT_REASONING_PROMPT, systemPromptFor } from './prompt-util.js';
 
 const DEFAULTS = {
   temperature: 0.1,
   bubbleOpacity: 0.95,
-  systemPrompt: '你是一个严谨的解题助手。输出严格JSON：{"answer":"答案","reasoning":"解析"}。只输出JSON，不要其他文字。',
+  systemPrompt: DEFAULT_SYSTEM_PROMPT,
+  reasoningPrompt: DEFAULT_REASONING_PROMPT,
   promptMode: 'reason',
   saveHistory: true,
   autoDelay: 300,
@@ -38,14 +40,18 @@ const LLM_DEFAULTS = {
 };
 
 // 需要从下发给 content/popup 的配置中剔除的敏感/内部键
-const PRIVATE_CFG_KEYS = ['llmEndpoint', 'llmModel', 'llmApiKey'];
+const PRIVATE_CFG_KEYS = ['apiKey', 'llmEndpoint', 'llmModel', 'llmApiKey'];
 
-// 在途请求的 AbortController：用户点「停止」时统一取消，不再继续消耗额度/填页面
-const INFLIGHT = new Set();
-function abortInflight() {
+// 在途请求：用户点「停止」时只取消本 tab（或全部）的请求，不再继续消耗额度/填页面
+const INFLIGHT = new Set(); // { ctrl, tabId }
+function abortInflight(tabId) {
   let n = 0;
-  INFLIGHT.forEach(c => { try { c.abort(); n++; } catch (e) { void e; } });
-  INFLIGHT.clear();
+  const scopeAll = tabId === undefined || tabId === null;
+  for (const rec of Array.from(INFLIGHT)) {
+    if (!scopeAll && rec.tabId !== tabId) continue;
+    try { rec.ctrl._userStop = true; rec.ctrl.abort(); n++; } catch (e) { void e; }
+    INFLIGHT.delete(rec);
+  }
   return n;
 }
 
@@ -59,17 +65,28 @@ function storageGet(area, keys) {
 
 // provider 里含 API Key：默认只存本机（storage.local），不随 Google 账号云同步。
 // 老版本存在 sync 里的配置会自动迁移过来，并从 sync 删除，避免密钥继续上云。
-async function loadProviders(syncCfg) {
+async function loadProviders(syncCfg, legacyCfg) {
   const local = await storageGet('local', ['providers']);
   if (Array.isArray(local.providers) && local.providers.length) return local.providers;
   const fromSync = Array.isArray(syncCfg && syncCfg.providers) ? syncCfg.providers : [];
-  if (fromSync.length) {
+  let list = fromSync;
+  if (!list.length && legacyCfg && (legacyCfg.apiKey || legacyCfg.endpoint)) {
+    list = [{
+      id: 'p1',
+      label: '默认',
+      endpoint: legacyCfg.endpoint || 'https://api.openai.com/v1',
+      apiKey: legacyCfg.apiKey || '',
+      model: legacyCfg.model || 'gpt-4o-mini',
+      enabled: true
+    }];
+  }
+  if (list.length) {
     try {
-      chrome.storage.local.set({ providers: fromSync });
-      chrome.storage.sync.remove('providers');
+      chrome.storage.local.set({ providers: list });
+      chrome.storage.sync.remove(['providers', 'endpoint', 'apiKey', 'model']);
       bgLog('[config] 已把服务商配置（含密钥）从 sync 迁移到 local');
     } catch (e) { void e; }
-    return fromSync;
+    return list;
   }
   return [];
 }
@@ -84,7 +101,8 @@ async function ensureDefaults() {
     try { chrome.storage.sync.set(patch); } catch (e) { void e; }
   }
 
-  let providers = await loadProviders(await storageGet('sync', ['providers']));
+  const legacyCfg = await storageGet('sync', ['endpoint', 'apiKey', 'model']);
+  let providers = await loadProviders(await storageGet('sync', ['providers']), legacyCfg);
   if (!providers.length && LLM_DEFAULTS.endpoint && LLM_DEFAULTS.model) {
     // 仅当开发者临时填入 LLM_DEFAULTS 时才创建默认 provider
     providers = [{
@@ -104,7 +122,7 @@ async function ensureDefaults() {
 function publicConfig(cfg) {
   const safe = { ...cfg };
   PRIVATE_CFG_KEYS.forEach(k => { delete safe[k]; });
-  safe.providers = cfg.providers.map(({ apiKey, ...p }) => ({ ...p, hasKey: !!apiKey }));
+  safe.providers = cfg.providers.map(({ apiKey, endpoint, ...p }) => ({ ...p, hasKey: !!apiKey }));
   safe.hasKey = safe.providers.some(p => p.enabled && p.hasKey);
   return safe;
 }
@@ -117,7 +135,9 @@ function activeProviders(cfg) {
 // opts: { systemPrompt: 覆盖系统提示词, raw: 跳过 JSON 解析直接返回原文 }
 async function callProvider(provider, payload, cfg, opts) {
   opts = opts || {};
-  const url = (provider.endpoint || '').replace(/\/$/, '') + '/chat/completions';
+  const epErr = endpointError(provider.endpoint);
+  if (epErr) throw new Error(epErr);
+  const url = chatCompletionsUrl(provider.endpoint);
   const userContent = [{ type: 'text', text: payload.text }];
   if (payload.imageDataUrl) {
     userContent.push({ type: 'image_url', image_url: { url: payload.imageDataUrl } });
@@ -127,15 +147,17 @@ async function callProvider(provider, payload, cfg, opts) {
     model: provider.model,
     temperature: Number(cfg.temperature ?? DEFAULTS.temperature),
     messages: [
-      { role: 'system', content: opts.systemPrompt || cfg.systemPrompt || DEFAULTS.systemPrompt },
+      { role: 'system', content: opts.systemPrompt || systemPromptFor(cfg) },
       { role: 'user', content: userContent }
     ]
   };
 
   const ctrl = new AbortController();
+  const rec = { ctrl, tabId: opts.tabId === undefined ? null : opts.tabId };
+  ctrl._userStop = false;
   const timeoutMs = opts.timeoutMs || 45000;
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  INFLIGHT.add(ctrl);   // 「停止」时统一 abort
+  INFLIGHT.add(rec);   // 「停止」时按 tab 取消
 
   try {
     // 默认重试 1 次（共 2 次尝试）：批量答题时一次 429/5xx 抖动不该直接丢掉整道题。
@@ -155,23 +177,41 @@ async function callProvider(provider, payload, cfg, opts) {
       throw new Error('HTTP ' + res.status + ' ' + (txt || '').slice(0, 120));
     }
     const data = await res.json();
-    const raw = data?.choices?.[0]?.message?.content ?? '';
-    if (opts.raw) return { answer: String(raw).trim(), reasoning: '', raw };
+    const raw = extractContentText(data?.choices?.[0]?.message?.content);
+    if (opts.raw) return { answer: raw.trim(), reasoning: '', raw };
     return parseAnswer(raw);
   } catch (e) {
-    if (e?.name === 'AbortError') throw new Error('超时（' + Math.round(timeoutMs / 1000) + 's 无响应）');
+    if (e?.name === 'AbortError') {
+      if (ctrl._userStop) throw new Error('已取消（用户停止）');
+      throw new Error('超时（' + Math.round(timeoutMs / 1000) + 's 无响应）');
+    }
     if (/failed to fetch|networkerror|err_/i.test(e?.message || '')) {
       throw new Error('无法连接 API 端点（网络/代理中断或网关临时不可用）');
     }
     throw e;
   } finally {
     clearTimeout(timer);
-    INFLIGHT.delete(ctrl);
+    INFLIGHT.delete(rec);
   }
 }
 
+// OpenAI 兼容响应的 content 可能是字符串，也可能是 [{type:'text',text:'...'}] 数组
+function extractContentText(raw) {
+  if (Array.isArray(raw)) {
+    return raw.map(p => (typeof p === 'string' ? p : (p && typeof p === 'object' ? (p.text ?? '') : ''))).join('');
+  }
+  if (raw && typeof raw === 'object') return String(raw.text ?? '');
+  return String(raw ?? '');
+}
+
+function asPlainText(v) {
+  if (Array.isArray(v)) return v.map(asPlainText).join('');
+  if (v && typeof v === 'object') return String(v.text ?? '');
+  return String(v ?? '');
+}
+
 function parseAnswer(raw) {
-  let text = (raw || '').trim();
+  let text = extractContentText(raw).trim();
   // 去掉 think/scratchpad 标签
   text = text.replace(/<\/?[\w\u4e00-\u9fa5]+>/g, ' ').replace(/\s+\n/g, '\n').trim();
   // 提取第一个 JSON 对象
@@ -181,8 +221,8 @@ function parseAnswer(raw) {
   let answer = '', reasoning = '';
   try {
     const obj = JSON.parse(text);
-    answer = (obj.answer ?? '').toString().trim();
-    reasoning = (obj.reasoning ?? '').toString().trim();
+    answer = asPlainText(obj.answer).trim();
+    reasoning = asPlainText(obj.reasoning).trim();
   } catch {
     reasoning = text;
     answer = text.split(/\r?\n/)[0].trim();
@@ -196,11 +236,16 @@ function parseAnswer(raw) {
 // 索引（分词倒排）只放内存，service worker 休眠后按需重建（10 万字约 20ms）。
 let _refCache = null; // { sig, index, chunkCount, docCount, builtAt }
 let _refWarm = false;
+let _refDocsCache = null;
 
 function loadRefDocs() {
+  if (_refDocsCache) return Promise.resolve(_refDocsCache);
   return new Promise(res => {
     try {
-      chrome.storage.local.get({ refDocs: [] }, o => res(Array.isArray(o.refDocs) ? o.refDocs : []));
+      chrome.storage.local.get({ refDocs: [] }, o => {
+        _refDocsCache = Array.isArray(o.refDocs) ? o.refDocs : [];
+        res(_refDocsCache);
+      });
     } catch (e) { res([]); }
   });
 }
@@ -242,7 +287,7 @@ if (!_refWarm) {
   _refWarm = true;
   try {
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area === 'local' && changes.refDocs) _refCache = null;
+      if (area === 'local' && changes.refDocs) { _refCache = null; _refDocsCache = null; }
     });
   } catch (e) { void e; }
 }
@@ -289,7 +334,7 @@ async function injectRefs(payload, cfg) {
   };
 }
 
-async function askAll(payload, onItem) {
+async function askAll(payload, onItem, meta) {
   const cfg = await ensureDefaults();
   const active = activeProviders(cfg);
   if (!active.length) throw new Error('未配置LLM，请在选项页添加服务商');
@@ -303,8 +348,12 @@ async function askAll(payload, onItem) {
     let item;
     try {
       const t0 = Date.now();
-      const r = await callProvider(p, payload, cfg);
-      item = { id: p.id, label: p.label, model: p.model, ok: true, answer: r.answer, reasoning: r.reasoning, raw: r.raw, ms: Date.now() - t0, refs: refCount };
+      const r = await callProvider(p, payload, cfg, { tabId: meta?.tabId });
+      if (!r.answer) {
+        item = { id: p.id, label: p.label, model: p.model, ok: false, error: '模型返回空答案', ms: Date.now() - t0, refs: refCount };
+      } else {
+        item = { id: p.id, label: p.label, model: p.model, ok: true, answer: r.answer, reasoning: r.reasoning, raw: r.raw, ms: Date.now() - t0, refs: refCount };
+      }
     } catch (e) {
       item = { id: p.id, label: p.label, model: p.model, ok: false, error: (e?.message) || String(e), ms: null, refs: refCount };
     }
@@ -343,10 +392,13 @@ async function saveHistoryMany(entries) {
 }
 
 // ===== Tab 通信 =====
-function pushToTab(tabId, type, payload) {
+function pushToTab(tabId, type, payload, frameId) {
   if (tabId === undefined || tabId === null) return;
   try {
-    chrome.tabs.sendMessage(tabId, { type, payload }, () => { void chrome.runtime.lastError; });
+    const msg = { type, payload };
+    const cb = () => { void chrome.runtime.lastError; };
+    if (frameId !== undefined && frameId !== null) chrome.tabs.sendMessage(tabId, msg, { frameId }, cb);
+    else chrome.tabs.sendMessage(tabId, msg, cb);
   } catch(e) { void e; }
 }
 
@@ -361,6 +413,10 @@ let lastStatus = { text: '就绪', loading: false };
 
 // ===== 消息路由 =====
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!sender || sender.id !== chrome.runtime.id) {
+    try { sendResponse({ ok: false, error: 'forbidden' }); } catch (e) { void e; }
+    return;
+  }
   (async () => {
     try {
       if (!msg?.type) return sendResponse({ ok: false });
@@ -374,7 +430,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // 探活 / 状态查询（popup 用）
       if (msg.type === 'aqh/test') {
         const cfg = await ensureDefaults();
-        const safe = cfg.providers.map(({ apiKey, ...p }) => ({ ...p, hasKey: !!apiKey }));
+        const safe = cfg.providers.map(({ apiKey, endpoint, ...p }) => ({ ...p, hasKey: !!apiKey }));
         const refDocs = (await loadRefDocs()).filter(d => d.enabled !== false).length;
         return sendResponse({
           ok: true,
@@ -424,7 +480,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       // 停止：取消所有在途 LLM 请求
       if (msg.type === 'aqh/stop') {
-        const aborted = abortInflight();
+        const aborted = abortInflight(sender.tab?.id);
         bgLog('收到停止指令，已取消在途请求', aborted, '个');
         return sendResponse({ ok: true, aborted });
       }
@@ -459,7 +515,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true, result: { reqId, pending: active.map(p => ({ id: p.id, label: p.label, model: p.model })), promptMode: cfg.promptMode } });
 
         // 异步扇出
-        askAll(payload, item => pushToTab(tabId, 'aqh/ask-item', { reqId, item }))
+        askAll(payload, item => pushToTab(tabId, 'aqh/ask-item', { reqId, item }), { tabId })
           .then(({ items }) => {
             pushToTab(tabId, 'aqh/ask-finish', { reqId, items, promptMode: cfg.promptMode });
             saveHistoryMany(
@@ -474,7 +530,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               }))
             );
           })
-          .catch(() => {});
+          .catch(err => {
+            pushToTab(tabId, 'aqh/ask-finish', { reqId, items: [], error: err?.message || String(err), promptMode: cfg.promptMode });
+          });
         return;   // 已 sendResponse；后续结果通过 aqh/ask-item / aqh/ask-finish 推送
       }
 
@@ -510,7 +568,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               : '\n请给出要填入的答案，只输出答案本身。严格JSON：{"answer":"...","reasoning":"简析"}';
           }
           try {
-            const { items, refHits } = await askAll({ mode: 'text', text: prompt });
+            const { items, refHits } = await askAll({ mode: 'text', text: prompt }, null, { tabId: sender.tab?.id });
             const best = getBestAnswer(items);
             const refUsed = (items.find(it => it.refs > 0) || {}).refs || 0;
             // 命中的资料原文（不加工），供页面并排显示；无关题返回空数组
@@ -519,23 +577,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                   refUsed ? ('| 引用资料 ' + refUsed + ' 段') : '');
             if (best) {
               bgLog('题', q.index, '最佳答案:', JSON.stringify(best.answer).slice(0, 120));
-              if (isMulti) {
-                // "A,C" or "AC" → both should work（已去重）
-                const idxs = lettersToIndices(best.answer.trim().toUpperCase().replace(/[^A-E,]/g, ''), q.options?.length || 0);
-                bgLog('题', q.index, '多选下标:', JSON.stringify(idxs));
-                return { index: q.index, answer: best.answer, reasoning: best.reasoning, optionIndices: idxs, isMulti: true, ok: true, refs: refUsed };
-              }
-              const idx = resolveSingleIndex(best.answer, q.options);
-              if (idx < 0) {
-                bgLog('题', q.index, '!! 无法解析出选项下标，原始答案:', JSON.stringify(best.answer).slice(0, 200));
-                return { index: q.index, answer: best.answer, reasoning: best.reasoning, optionIndex: -1, isMulti: false, ok: false, refs: refUsed,
-                         error: '答案无法解析为选项（模型未按格式返回字母）：' + JSON.stringify(best.answer).slice(0, 80) };
-              }
-              bgLog('题', q.index, '单选下标:', idx);
-              return { index: q.index, answer: best.answer, reasoning: best.reasoning, optionIndex: idx, isMulti: false, ok: true, refs: refUsed };
+              const resolved = resolveQuestionAnswer(q, best);
+              if (!resolved.ok) bgLog('题', q.index, '!! 答案解析失败:', resolved.error);
+              return { index: q.index, refs: refUsed, provider: best.label || '', model: best.model || '', ...resolved };
             }
-            bgLog('题', q.index, '!! 无可用答案（所有服务商均失败）');
-            return { index: q.index, answer: '', reasoning: '', optionIndex: -1, ok: false, error: '所有服务商推理失败', refs: refUsed };
+            const reasons = items.map(it => it.ok ? '' : (it.error || '未知错误')).filter(Boolean);
+            const detail = Array.from(new Set(reasons)).join('；').slice(0, 220);
+            bgLog('题', q.index, '!! 无可用答案（所有服务商均失败）', detail);
+            return { index: q.index, answer: '', reasoning: '', optionIndex: -1, ok: false,
+              error: '所有服务商推理失败' + (detail ? ('：' + detail) : ''), refs: refUsed };
           } catch(e) {
             bgLog('题', q.index, '!! 推理异常:', e?.message || String(e));
             // null 表示"本次根本没检索"（如无可用服务商，askAll 在检索前就抛了），
@@ -552,6 +602,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         });
         bgLog('auto-answer-batch: 返回', answers.filter(a => a.ok).length + '/' + answers.length, '题成功',
               '｜引用资料', withRefs + '/' + answers.length, '题');
+        const qByIndex = new Map(questions.map(q => [q.index, q]));
+        try {
+          await saveHistoryMany(answers.filter(a => a.ok).map(a => {
+            const q = qByIndex.get(a.index) || {};
+            return {
+              ts: Date.now(), mode: 'auto',
+              question: String(q.stem || '').slice(0, 2000),
+              provider: a.provider || '', model: a.model || '',
+              answer: a.answer, reasoning: a.reasoning || ''
+            };
+          }));
+        } catch (e) { void e; }
         sendResponse({ ok: true, answers, refsUsed: withRefs });
         return true;
       }
@@ -580,7 +642,8 @@ chrome.runtime.onInstalled.addListener(async () => {
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId === MENU_IDS.close) return pushToTab(tab?.id, 'aqh/close', {});
   const kind = info.menuItemId === MENU_IDS.selection ? 'selection' : info.menuItemId === MENU_IDS.auto ? 'auto' : 'visible';
-  pushToTab(tab?.id, 'aqh/capture', { kind });
+  // 只在用户触发的那一层 frame 执行：避免页面里所有跨域 iframe 一起自动答题
+  pushToTab(tab?.id, 'aqh/capture', { kind }, typeof info.frameId === 'number' ? info.frameId : 0);
 });
 
 chrome.commands.onCommand.addListener(async cmd => {
@@ -590,7 +653,7 @@ chrome.commands.onCommand.addListener(async cmd => {
   bgLog('commands.onCommand:', cmd);
   if (cmd === 'auto-answer') {
     const tab = await getActiveTab();
-    pushToTab(tab?.id, 'aqh/capture', { kind: 'auto' });
+    pushToTab(tab?.id, 'aqh/capture', { kind: 'auto' }, 0);
   }
   if (cmd === 'capture-selection') {
     const tab = await getActiveTab();
@@ -598,10 +661,10 @@ chrome.commands.onCommand.addListener(async cmd => {
   }
   if (cmd === 'capture-visible') {
     const tab = await getActiveTab();
-    pushToTab(tab?.id, 'aqh/capture', { kind: 'visible' });
+    pushToTab(tab?.id, 'aqh/capture', { kind: 'visible' }, 0);
   }
   if (cmd === 'toggle-bubble') {
     const tab = await getActiveTab();
-    pushToTab(tab?.id, 'aqh/capture', { kind: 'toggle' });
+    pushToTab(tab?.id, 'aqh/capture', { kind: 'toggle' }, 0);
   }
 });

@@ -23,11 +23,15 @@ const files = fs.readdirSync(FIX).filter((f) => f.endsWith('.html')).sort();
 
 const sigOf = (snap) => snap.questions.map((q) => q.type).join(',');
 
-const results = {};   // f -> { questions, types }（--update 时写入基线）
-let bad = 0, missing = 0;
+const results = {};   // f -> { questions, types, submitButtons }（--update 时写入基线）
+let bad = 0, missing = 0, tested = 0, totalQuestions = 0;
+const matched = files.filter(f => !only || f.includes(only));
+if (only && !matched.length) {
+  console.log(`\n❌ 没有找到文件名包含 "${only}" 的 fixture（共 ${files.length} 个）`);
+  process.exit(1);
+}
 
-for (const f of files) {
-  if (only && !f.includes(only)) continue;
+for (const f of matched) {
   const file = path.join(FIX, f);
   let snap;
   try {
@@ -39,7 +43,9 @@ for (const f of files) {
   }
 
   const sig = sigOf(snap);
-  results[f] = { questions: snap.totalQuestions, types: sig };
+  tested++;
+  totalQuestions += snap.totalQuestions || 0;
+  results[f] = { questions: snap.totalQuestions, types: sig, submitButtons: snap.submitButtons.length };
 
   console.log(`\n=== ${f} ===`);
   console.log(`  识别到 ${snap.totalQuestions} 题，交卷按钮 ${snap.submitButtons.length} 个`);
@@ -59,10 +65,11 @@ for (const f of files) {
   } else if (!base) {
     missing++;
     console.log('  ⚠ 无基线记录（新 fixture？跑 node tests/run.mjs --update 生成）');
-  } else if (base.questions !== snap.totalQuestions || base.types !== sig) {
+  } else if (base.questions !== snap.totalQuestions || base.types !== sig ||
+             (base.submitButtons !== undefined && base.submitButtons !== snap.submitButtons.length)) {
     bad++;
-    console.log(`  ❌ 与基线不一致！基线 ${base.questions} 题 [${base.types}]`);
-    console.log(`                实际  ${snap.totalQuestions} 题 [${sig}]`);
+    console.log(`  ❌ 与基线不一致！基线 ${base.questions} 题 [${base.types}] 交卷按钮 ${base.submitButtons}`);
+    console.log(`                实际  ${snap.totalQuestions} 题 [${sig}] 交卷按钮 ${snap.submitButtons.length}`);
     console.log('                识别结果漂移 —— 若是有意改动，跑 node tests/run.mjs --update 刷新基线');
   } else {
     console.log('  ✅ 与基线一致');
@@ -70,14 +77,18 @@ for (const f of files) {
 }
 
 if (doUpdate) {
-  fs.writeFileSync(BASELINE_FILE, JSON.stringify(results, null, 2) + '\n');
-  console.log(`\n----- 基线已更新：${Object.keys(results).length} 个页面（tests/baseline.json）-----`);
+  // 过滤运行 --update 时与旧基线合并，不能把其他页面的基线一起覆盖掉
+  let merged = {};
+  try { merged = JSON.parse(fs.readFileSync(BASELINE_FILE, 'utf8')); } catch (e) { merged = {}; }
+  Object.assign(merged, results);
+  fs.writeFileSync(BASELINE_FILE, JSON.stringify(merged, null, 2) + '\n');
+  console.log(`\n----- 基线已更新：${Object.keys(results).length} 个页面（tests/baseline.json 共 ${Object.keys(merged).length} 个页面）-----`);
 } else {
   const parts = [];
   if (bad) parts.push(`❌ ${bad} 个页面与基线不一致`);
   if (missing) parts.push(`${missing} 个页面缺基线`);
   if (!parts.length) {
-    console.log(`\n----- ✅ ${files.length} 个页面全部与基线一致（共 ${files.reduce((n, f) => n + (results[f]?.questions || 0), 0)} 题）-----`);
+    console.log(`\n----- ✅ ${tested} 个页面全部与基线一致（共 ${totalQuestions} 题）-----`);
   } else {
     console.log('\n----- ' + parts.join('，') + ' -----');
     process.exit(1);

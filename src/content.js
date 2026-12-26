@@ -41,10 +41,13 @@
     );
   }
   function escapeHtml(s) { return String(s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
-  // 复制文本到剪贴板：优先 navigator.clipboard，失败降级 execCommand（http 页/旧内核兜底）
-  function copyText(text) {
+  // 复制文本到剪贴板：优先 navigator.clipboard（异步），失败降级 execCommand（http 页/旧内核兜底）
+  async function copyText(text) {
     try {
-      if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(text); return true; }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
     } catch(e) {}
     try {
       const ta = document.createElement('textarea');
@@ -90,6 +93,7 @@
     if (cfg?.silentMode && !(opts && opts.force)) return;
     opts = opts || {};
     const root = ensureRoot();
+    stopDrag();
     root.innerHTML = '';
     const wrap = document.createElement('div');
     wrap.id = 'aqh-bubble';
@@ -116,30 +120,41 @@
     st.innerHTML = loading ? '<span class="aqh-spinner"></span>' + escapeHtml(text) : escapeHtml(text||'');
   }
 
+  let dragAbort = null;
+  function stopDrag() {
+    if (dragAbort) { try { dragAbort.abort(); } catch (e) { void e; } dragAbort = null; }
+  }
+
   function closeBubble() {
+    stopDrag();
     const root = document.getElementById(ROOT_ID);
     if (root) root.innerHTML = '';
+    activeReq = null;
     window.QuizHighlight?.cleanup();
   }
 
   function enableDrag(box, handle) {
+    stopDrag();
+    const ac = new AbortController();
+    dragAbort = ac;
+    const sig = ac.signal;
     let sx=0,sy=0,ox=0,oy=0,dragging=false;
     handle.addEventListener('mousedown', e => {
       dragging=true;const r=box.getBoundingClientRect();ox=r.left;oy=r.top;sx=e.clientX;sy=e.clientY;e.preventDefault();
-    });
+    }, { signal: sig });
     window.addEventListener('mousemove', e => {
       if(!dragging)return;
       box.style.left=Math.max(0,Math.min(window.innerWidth-80,ox+(e.clientX-sx)))+'px';
       box.style.top=Math.max(0,Math.min(window.innerHeight-40,oy+(e.clientY-sy)))+'px';
       box.style.right='auto';box.style.bottom='auto';
-    });
-    window.addEventListener('mouseup',()=>{dragging=false;});
+    }, { signal: sig });
+    window.addEventListener('mouseup',()=>{dragging=false;}, { signal: sig });
   }
 
   // ===== 原 QuizKing 单次问答 =====
   async function askAndShow(payload, label) {
     if (!cfg?.hasKey) {
-      renderBubble('<div class="aqh-err">未配置 API Key。右键→选项页配置。</div>', { status: '需要配置' });
+      renderBubble('<div class="aqh-err">未配置 API Key。点击右上角 ⚙ 打开设置页添加服务商。</div>', { status: '需要配置' });
       return;
     }
     const n = (cfg.providers||[]).filter(p=>p.enabled&&p.hasKey).length;
@@ -281,9 +296,10 @@
       const fresh = ((await callBg('aqh/get-config')) || {}).cfg;
       if (fresh) cfg = fresh;
     } catch (e) {}
-    const full = await captureVisibleScreenshot();
     const rect = await pickRectOnPage();
-    if (!rect) return full;
+    // 用户按 ESC / 拖动过小 = 明确取消，不能把整页截图外发给 LLM
+    if (!rect) return null;
+    const full = await captureVisibleScreenshot();
     return cropDataUrl(full, rect);
   }
 
@@ -336,9 +352,10 @@
         window.removeEventListener('keydown', onKey);
         // pagehide 而非 unload：Chrome 已对 unload 施加权限策略限制（Permissions
         // policy violation），且 unload 会阻止页面进入往返缓存（bfcache）
-        window.removeEventListener('pagehide', cleanup);
+        window.removeEventListener('pagehide', onPageHide);
       }
-      
+      function onPageHide() { done(null); }
+
       function done(rect) {
         cleanup();
         resolve(rect);
@@ -355,7 +372,7 @@
       window.addEventListener('mousemove',onMove);
       window.addEventListener('keydown',onKey);
       // pagehide 而非 unload：unload 已被 Chrome 施加权限策略限制，且会阻止 bfcache
-      window.addEventListener('pagehide', cleanup);
+      window.addEventListener('pagehide', onPageHide);
     });
   }
 
@@ -443,9 +460,9 @@
           '<div style="margin-top:8px"><button id="aqh-diag-copy" class="aqh-btn-primary">📋 复制诊断日志</button></div>',
           { status: '检测完成' });
         const cp = document.getElementById('aqh-diag-copy');
-        if (cp) cp.addEventListener('click', () => {
-          copyText('[QuizKing 诊断]\n' + diagLines.join('\n') + '\n[策略] ' + JSON.stringify(snapshot.debug || {}));
-          cp.textContent = '✓ 已复制，粘贴给 AI';
+        if (cp) cp.addEventListener('click', async () => {
+          const okCopy = await copyText('[QuizKing 诊断]\n' + diagLines.join('\n') + '\n[策略] ' + JSON.stringify(snapshot.debug || {}));
+          cp.textContent = okCopy ? '✓ 已复制，粘贴给 AI' : '复制失败，请手动选择日志';
           setTimeout(() => { cp.textContent = '📋 复制诊断日志'; }, 2500);
         });
       }
@@ -481,9 +498,9 @@
       const go = document.getElementById('aqh-detect-go');
       if (go) go.addEventListener('click', () => autoAnswer());
       const cp = document.getElementById('aqh-diag-copy');
-      if (cp) cp.addEventListener('click', () => {
-        copyText('[QuizKing 诊断]\n' + diagLines.join('\n') + '\n[策略] ' + JSON.stringify(snapshot.debug || {}));
-        cp.textContent = '✓ 已复制，粘贴给 AI';
+      if (cp) cp.addEventListener('click', async () => {
+        const okCopy = await copyText('[QuizKing 诊断]\n' + diagLines.join('\n') + '\n[策略] ' + JSON.stringify(snapshot.debug || {}));
+        cp.textContent = okCopy ? '✓ 已复制，粘贴给 AI' : '复制失败，请手动选择日志';
         setTimeout(() => { cp.textContent = '📋 复制诊断日志'; }, 2500);
       });
     }
@@ -514,10 +531,15 @@
   function renderManualList(list, doc) {
     if (!list || !list.length) return;
     const items = list.map(it => '<button class="qku-manual-btn" data-qidx="' + it.index + '">第 ' + (it.index + 1) + ' 题</button>').join(' ');
+    // 诊断信息不能因为随后渲染人工清单而被覆盖（失败场景恰恰最需要它）
+    const diagHtml = diagLines.length
+      ? '<details class="aqh-reasoning-block" style="margin-top:8px"><summary class="aqh-reasoning-label">诊断信息（' + diagLines.length + ' 条）</summary>' +
+        '<div class="aqh-pre" style="max-height:220px;overflow:auto;font-size:11px">' + escapeHtml(diagLines.join('\n')) + '</div></details>'
+      : '';
     renderBubble(
       '<div class="aqh-reasoning-block"><div class="aqh-reasoning-label">需手动处理（' + list.length + ' 题）</div>' +
       '<div style="margin:6px 0">' + items + '</div>' +
-      '<div class="aqh-reasoning-sub">答案已标在各题下方，点击题号可定位并高亮</div></div>',
+      '<div class="aqh-reasoning-sub">答案已标在各题下方，点击题号可定位并高亮</div></div>' + diagHtml,
       { force: true, status: '待人工' }
     );
     setTimeout(() => {
@@ -652,13 +674,16 @@
 
     // 分批并行推理
     const qs = snapshot.questions;
+    const handled = new Set(); // 已收到明确结果（成功/失败/对照）的题，停止收尾时不再误标
 
     // 行内答案徽标（选项页 inlineBadge 开关，默认关）：先清旧徽标再插占位，
     // 保证重复触发不叠徽标；占位盒固定高度，答案回来后原位替换，选项零位移。
-    if (window.QuizBadge && (cfg?.inlineBadge || dual)) {
-      QuizBadge.configure(cfg);
-      QuizBadge.clear(targetDoc);
-      QuizBadge.renderPending(targetDoc, qs);
+    if (window.QuizBadge) {
+      QuizBadge.configure(cfg); // 关闭 inlineBadge 时也要刷新，否则旧徽标不会消失
+      if (cfg?.inlineBadge || dual) {
+        QuizBadge.clear(targetDoc);
+        QuizBadge.renderPending(targetDoc, qs);
+      }
     }
 
     for (let batchStart = 0; batchStart < qs.length; batchStart += batchSize) {
@@ -688,6 +713,7 @@
         if (!silent) QuizHighlight?.showPanel('❌ 批量推理失败', '第 ' + (batchStart+1) + '-' + batchEnd + ' 题', err);
         // 这一批的占位徽标必须收尾，否则会永远停在「分析中」骗人
         batch.forEach(qq => {
+          handled.add(qq.index);
           try { if (window.QuizBadge) QuizBadge.forceError(targetDoc, qq, err); } catch (e) { void e; }
           pushManual(qq.index, '批量推理失败：' + err);
         });
@@ -708,6 +734,7 @@
         if (!silent) QuizHighlight?.showPanel('🖱 第 ' + (q.index+1) + ' 题', q.stem.substring(0, 60), '');
 
         if (!res?.ok) {
+          handled.add(q.index);
           failed++;
           const err = (res && res.error) || '（无错误信息）';
           log('题', q.index, '推理失败:', err, '| 原始返回:', JSON.stringify(res).slice(0, 300));
@@ -733,12 +760,15 @@
           continue;
         }
 
+        const isFill = !!res.isFill || q.type === 'fill_blank' || q.type === 'short_answer';
         const answer = res.isMulti
           ? { answer: res.answer, reasoning: res.reasoning, optionIndices: res.optionIndices || [] }
-          : { answer: res.answer, reasoning: res.reasoning, optionIndex: res.optionIndex };
-        const label = res.isMulti
-          ? (res.optionIndices || []).map(i => String.fromCharCode(65 + i)).join(',')
-          : String.fromCharCode(65 + (res.optionIndex || 0));
+          : { answer: res.answer, reasoning: res.reasoning, ...(isFill ? {} : { optionIndex: res.optionIndex }) };
+        const label = isFill
+          ? String(res.answer || '').slice(0, 40)
+          : (res.isMulti
+            ? (res.optionIndices || []).map(i => String.fromCharCode(65 + i)).join(',')
+            : String.fromCharCode(65 + (res.optionIndex || 0)));
         log('题', q.index, '答案:', JSON.stringify(res.answer).slice(0, 120), '→ 选项', label);
         diag('题' + q.index, '答案=', JSON.stringify((res.answer || '').slice(0, 60)), '→ 选项', label, 'optionIndex=' + res.optionIndex);
         if (!silent) QuizHighlight?.showPanel('✅ 答案', label, res.reasoning);
@@ -773,12 +803,14 @@
               refreshManual();
             }
           });
+          handled.add(q.index);
           // 只有卡片真的插上了才算"待定夺"；插不上要单独记进人工清单，否则用户找不到这题
           if (opened) { awaiting++; }
           else { pushManual(q.index, '对照卡片插入失败（该题无题目锚点），答案见诊断日志'); }
           continue;
         }
 
+        handled.add(q.index);
         const ok = await AnswerExecutor.executeAnswer(q, answer, { dryRun: false, doc: targetDoc });
         log('题', q.index, 'executeAnswer →', ok);
         diag('题' + q.index, 'executeAnswer →', ok);
@@ -802,6 +834,15 @@
         }
         await sleep(cfg?.autoDelay || 300);
       }
+    }
+
+    // 停止是终态：还没处理的占位徽标改成明确状态，不能永远停在「推理中…」
+    if (isStopped() && window.QuizBadge) {
+      qs.forEach(q => {
+        if (!handled.has(q.index)) {
+          try { QuizBadge.forceError(targetDoc, q, '已停止（未作答）'); } catch (e) { void e; }
+        }
+      });
     }
 
     // 检查提交按钮（结果状态无论是否静默都推送，popup 可见）
@@ -839,8 +880,8 @@
     if (manualCount || failed > 0) {
       diag('结果: ' + (dual ? ('待选择 ' + awaiting) : (answered + ' 成功')) + ' / ' + failed + ' 失败',
            manualCount ? ('/ 待人工 ' + manualCount) : '');
-      flushDiag();
-      refreshManual();
+      if (manualCount) refreshManual();
+      else flushDiag();
     }
   }
 
@@ -924,9 +965,12 @@
   }
 
   // ===== 人工截图接入：粘贴 / 拖拽 / 选文件（禁复制页面的主力路径）=====
+  const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+
   function readImageFile(file) {
     return new Promise(resolve => {
       if (!file || !/^image\//.test(file.type || '')) return resolve(null);
+      if (file.size && file.size > MAX_IMAGE_BYTES) return resolve('TOO_LARGE');
       const fr = new FileReader();
       fr.onload = () => resolve(String(fr.result || ''));
       fr.onerror = () => resolve(null);
@@ -936,13 +980,24 @@
 
   async function handleImageFile(file) {
     const dataUrl = await readImageFile(file);
+    if (dataUrl === 'TOO_LARGE') {
+      renderBubble('<div class="aqh-err">图片超过 5MB，请裁剪或压缩后再上传。</div>', { force: true });
+      return;
+    }
     if (!dataUrl) { renderBubble('<div class="aqh-err">不是有效的图片文件。</div>', { force: true }); return; }
     await askImage(dataUrl);
+  }
+
+  // 只有气泡已唤起时才接管粘贴/拖图：避免在邮箱、文档等任意站点劫持用户自己的粘贴
+  function bubbleActive() {
+    const root = document.getElementById(ROOT_ID);
+    return !!(root && root.querySelector('#aqh-bubble'));
   }
 
   function installManualCapture() {
     // ① 粘贴：任意截图工具截屏后 → 页面 Ctrl+V（捕获阶段监听，先于页面自身处理）
     document.addEventListener('paste', e => {
+      if (!bubbleActive()) return;
       const items = e.clipboardData?.items || [];
       for (const it of items) {
         if (it.type && it.type.indexOf('image/') === 0) {
@@ -954,10 +1009,12 @@
 
     // ② 拖拽图片文件到页面
     document.addEventListener('dragover', e => {
+      if (!bubbleActive()) return;
       const t = e.dataTransfer?.types;
       if (t && Array.prototype.indexOf.call(t, 'Files') >= 0) e.preventDefault();
     }, true);
     document.addEventListener('drop', e => {
+      if (!bubbleActive()) return;
       const f = e.dataTransfer?.files?.[0];
       if (f && /^image\//.test(f.type || '')) { e.preventDefault(); handleImageFile(f); }
     }, true);
@@ -1002,6 +1059,7 @@
     if (b) b.addEventListener('click', async () => {
       try {
         const dataUrl = await chooseCropAndCapture();
+        if (!dataUrl) { setStatus('已取消截图', false); return; }
         await askImage(dataUrl);
       } catch (e) {
         renderBubble('<div class="aqh-err">捕获失败：' + escapeHtml(e?.message || String(e)) + '</div>', { force: true });
@@ -1039,6 +1097,7 @@
         await askAndShow({ mode: 'text', text }, text);
       } else if (kind === 'visible') {
         const dataUrl = await chooseCropAndCapture();
+        if (!dataUrl) { setStatus('已取消截图', false); return; }
         await askAndShow({ mode: 'image', imageDataUrl: dataUrl, text: '请分析截图中题目并回答。' }, '[screenshot]');
       }
     } catch(e) {
@@ -1121,9 +1180,9 @@
       const kind = msg.payload?.kind || 'auto';
       lastCmdAt[kind] = Date.now();
       // 检测：只识别题目结构与可作答性，不调 LLM、不点击；结果回传给调用方
-      // （popup 状态栏）。只在顶层 frame 执行，与 auto 保持一致的编排归属。
+      // （popup 状态栏）。只在顶层 frame 执行，且只有顶层应答（避免 iframe 抢先回包）。
       if (kind === 'detect') {
-        if (window.top !== window) return sendResponse({ ok: true });
+        if (window.top !== window) return;
         detectQuestions()
           .then(r => sendResponse(r))
           .catch(e => sendResponse({ ok: false, error: e?.message || String(e) }));
@@ -1134,28 +1193,32 @@
       if (kind === 'selection') {
         if (getSelectionText()) { handleTrigger('selection'); return sendResponse({ ok: true, found: true }); }
         if (window.top === window) { setTimeout(() => sendResponse({ ok: true, found: false }), 150); return true; }
-        return sendResponse({ ok: true });
+        return; // 非顶层且无选区：不应答，避免抢走顶层的 found:false
       }
-      // 答案显隐：需要把切换后的可见状态回传给 popup
+      // 答案显隐：只有顶层应答，且必须等异步切换完成后再回传真实状态
       if (kind === 'badge-toggle') {
-        if (window.top !== window) return sendResponse({ ok: true });
-        const visible = handleTrigger('badge-toggle');
-        return sendResponse({ ok: true, visible: !!visible });
+        if (window.top !== window) return;
+        Promise.resolve(handleTrigger('badge-toggle')).then(v => sendResponse({ ok: true, visible: !!v }));
+        return true;
       }
       routeCapture(kind);
-      return sendResponse({ ok: true });
+      if (window.top === window) return sendResponse({ ok: true });
+      return;
     }
     if (msg.type === 'aqh/pause-toggle') {
       const p = togglePause();
+      if (window.top !== window) return;
       return sendResponse({ ok: true, paused: p });
     }
     if (msg.type === 'aqh/stop') {
       const stopped = stopAutoAnswer();
+      if (window.top !== window) return;
       return sendResponse({ ok: true, stopped });
     }
-    if (msg.type === 'aqh/close') { closeBubble(); return sendResponse({ ok: true }); }
-    if (msg.type === 'aqh/ping') return sendResponse({ ok: true });
+    if (msg.type === 'aqh/close') { closeBubble(); if (window.top === window) return sendResponse({ ok: true }); return; }
+    if (msg.type === 'aqh/ping') { if (window.top === window) return sendResponse({ ok: true }); return; }
     if (msg.type === 'aqh/show-fab') {
+      if (window.top !== window) return;
       const shown = toggleFab();
       return sendResponse({ ok: true, shown });
     }
@@ -1176,6 +1239,14 @@
         const body = document.getElementById('aqh-body');
         if (body) {
           body.innerHTML = '';
+          if (p.error && !(p.items && p.items.length)) {
+            const card = document.createElement('div');
+            card.className = 'aqh-item aqh-item-fail';
+            card.innerHTML = '<div class="aqh-err">请求失败：' + escapeHtml(p.error) + '</div>';
+            body.appendChild(card);
+            setStatus('失败：' + p.error, false);
+            return sendResponse({ ok: true });
+          }
           // 单服务商走 plain layout（参考原版）
           if (st.roster.length <= 1 && p.items?.length === 1) {
             const only = p.items[0];

@@ -109,10 +109,21 @@ window.QuizBadge = (() => {
   }
 
   function letters(res) {
+    if (res.isFill) return String(res.answer || '').slice(0, 40);
     if (res.isMulti) {
       return (res.optionIndices || []).map(i => String.fromCharCode(65 + i)).join(',');
     }
-    return String.fromCharCode(65 + (res.optionIndex || 0));
+    return (res.optionIndex === undefined || res.optionIndex === null || res.optionIndex < 0)
+      ? String(res.answer || '').slice(0, 40)
+      : String.fromCharCode(65 + res.optionIndex);
+  }
+
+  function ansHead(res) {
+    return '<span class="qku-badge-head">' +
+      '<span class="qku-badge-ans">答案 ' + escapeHtml(letters(res)) + '</span>' +
+      '<span class="' + (res._clicked ? 'qku-badge-chip' : 'qku-badge-chip qku-badge-chip-warn') + '">' +
+      escapeHtml(res._chip || '') + '</span>' +
+      '</span>';
   }
 
   // 推理成功：原位替换占位内容（盒子不变，选项不位移）
@@ -124,14 +135,10 @@ window.QuizBadge = (() => {
     const badge = ensure(root);
     if (!badge) return false;
     badge.classList.remove('qku-pending', 'qku-err');
-    const chipCls = clicked ? 'qku-badge-chip' : 'qku-badge-chip qku-badge-chip-warn';
-    const chipText = clicked ? '已勾选' : '未勾选';
+    res = { ...res, _clicked: !!clicked, _chip: clicked ? '已勾选' : '未勾选' };
     badge.innerHTML =
-      '<span class="qku-badge-head">' +
-        '<span class="qku-badge-ans">答案 ' + escapeHtml(letters(res)) + '</span>' +
-        '<span class="' + chipCls + '">' + chipText + '</span>' +
-      '</span>' +
-      (res.answer ? '<span class="qku-badge-text">' + escapeHtml(String(res.answer).slice(0, 120)) + '</span>' : '') +
+      ansHead(res) +
+      ((!res.isFill && res.answer) ? '<span class="qku-badge-text">' + escapeHtml(String(res.answer).slice(0, 120)) + '</span>' : '') +
       (res.reasoning ? '<details class="qku-badge-reason"><summary>解析</summary><span class="qku-badge-reason-text">' + escapeHtml(res.reasoning) + '</span></details>' : '');
     return true;
   }
@@ -157,14 +164,10 @@ window.QuizBadge = (() => {
     const badge = ensure(root);
     if (!badge) return false;
     badge.classList.remove('qku-pending', 'qku-err');
-    const chipCls = clicked ? 'qku-badge-chip' : 'qku-badge-chip qku-badge-chip-warn';
-    const chipText = clicked ? '已勾选' : '待你确认';
+    res = { ...res, _clicked: !!clicked, _chip: clicked ? '已勾选' : '待你确认' };
     badge.innerHTML =
-      '<span class="qku-badge-head">' +
-        '<span class="qku-badge-ans">答案 ' + escapeHtml(letters(res)) + '</span>' +
-        '<span class="' + chipCls + '">' + chipText + '</span>' +
-      '</span>' +
-      (res.answer ? '<span class="qku-badge-text">' + escapeHtml(String(res.answer).slice(0, 120)) + '</span>' : '') +
+      ansHead(res) +
+      ((!res.isFill && res.answer) ? '<span class="qku-badge-text">' + escapeHtml(String(res.answer).slice(0, 120)) + '</span>' : '') +
       (res.reasoning ? '<details class="qku-badge-reason"><summary>解析</summary><span class="qku-badge-reason-text">' + escapeHtml(res.reasoning) + '</span></details>' : '');
     return true;
   }
