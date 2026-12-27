@@ -82,15 +82,26 @@ console.log('== 字段回填 + 保存往返 ==');
   }
 }
 
-console.log('== 明文 HTTP 端点保存被拒绝 ==');
+console.log('== 明文 HTTP 端点：允许保存但告警 ==');
 {
   const { window, doc, syncStore, localStore } = boot({ temperature: 0.1 }, { providers: [{ ...provider, endpoint: 'http://api.example.com/v1' }] });
   doc.getElementById('temperature').value = '0.9';
   syncStore.temperature = 0.1;
   window.save();
-  ok(/保存失败/.test(doc.getElementById('saveRes').textContent), '保存失败提示出现', doc.getElementById('saveRes').textContent);
-  ok(syncStore.temperature === 0.1, '非法端点时不会写入任何设置', String(syncStore.temperature));
-  ok(localStore.providers[0].endpoint === 'http://api.example.com/v1', '未覆盖原服务商配置');
+  ok(/已保存/.test(doc.getElementById('saveRes').textContent), '明文端点保存成功', doc.getElementById('saveRes').textContent);
+  ok(/HTTP 明文/.test(doc.getElementById('saveRes').textContent), '保存结果提示明文风险', doc.getElementById('saveRes').textContent);
+  ok(syncStore.temperature === 0.9, '设置正常写入', String(syncStore.temperature));
+  ok(localStore.providers[0].endpoint === 'http://api.example.com/v1', '服务商端点按用户填写保存');
+}
+
+console.log('== 非法格式端点仍被拒绝 ==');
+{
+  const { window, doc, syncStore } = boot({ temperature: 0.1 }, { providers: [{ ...provider, endpoint: 'not-a-url' }] });
+  doc.getElementById('temperature').value = '0.9';
+  syncStore.temperature = 0.1;
+  window.save();
+  ok(/保存失败/.test(doc.getElementById('saveRes').textContent), '非法端点保存失败', doc.getElementById('saveRes').textContent);
+  ok(syncStore.temperature === 0.1, '非法端点时不会写入设置', String(syncStore.temperature));
 }
 
 console.log('== 旧版 sync 密钥立刻迁移并清理 ==');

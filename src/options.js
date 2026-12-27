@@ -14,11 +14,18 @@ function endpointProblem(endpoint) {
   const ep = String(endpoint || "").trim();
   if (!ep) return "API 端点为空";
   let u;
-  try { u = new URL(ep); } catch (e) { return "端点格式不正确（需要 https:// 开头的完整地址）"; }
+  try { u = new URL(ep); } catch (e) { return "端点格式不正确（需要 http:// 或 https:// 开头的完整地址）"; }
   if (u.protocol !== "https:" && u.protocol !== "http:") return "端点协议不支持：" + u.protocol;
-  if (u.protocol === "http:" && !isLocalHostname(u.hostname)) {
-    return "该端点是 HTTP 明文，API Key 会被中间人看到；请改用 https://（本机回环除外）";
-  }
+  return "";
+}
+// 公网 HTTP 明文只告警不拦截：保存和测试都允许继续
+function endpointWarning(endpoint) {
+  try {
+    const u = new URL(String(endpoint || "").trim());
+    if (u.protocol === "http:" && !isLocalHostname(u.hostname)) {
+      return "该端点是 HTTP 明文，API Key 会被中间人看到；建议改用 https://（本机回环除外）";
+    }
+  } catch (e) { /* 格式错误由 endpointProblem 处理 */ }
   return "";
 }
 function completionsUrl(endpoint) {
@@ -162,6 +169,7 @@ function clearDirty() { dirty=false;$("saveRes").classList.remove("aqh-dirty"); 
 
 function save() {
   const provs = collectProviders();
+  const warns = [];
   for (const p of provs) {
     const err = endpointProblem(p.endpoint);
     if (err) {
@@ -169,6 +177,8 @@ function save() {
       $("saveRes").classList.add("aqh-dirty");
       return;
     }
+    const warn = endpointWarning(p.endpoint);
+    if (warn) warns.push(p.label + "：" + warn);
   }
   const next = { temperature:Number($("temperature").value), systemPrompt:$("systemPrompt").value, promptMode:getMode(), reasoningPrompt:$("reasoningPrompt").value, bubbleOpacity:Number($("bubbleOpacity").value), saveHistory:$("saveHistory").checked, autoDelay:parseInt($("autoDelay").value), autoBatch:parseInt($("autoBatch").value), silentMode:!!$("silentMode").checked, visualFx:!!$("visualFx").checked, inlineBadge:!!$("inlineBadge").checked, captureBox:$("captureBox").value, refEnabled:!!$("refEnabled").checked, dualMode:!!$("dualMode").checked, refMode:$("refMode").value, refTopK:parseInt($("refTopK").value), refMaxChars:parseInt($("refMaxChars").value) };
   // 服务商（含 API Key）只存本机；设置项仍走 sync 多设备同步
@@ -179,11 +189,12 @@ function save() {
     const err = chrome.runtime?.lastError;
     if (err) { $("saveRes").textContent = "保存失败："+(err.message||""); return; }
     providers = provs; clearDirty();
-    // 对照模式靠参考资料提供「本地一侧」，资料关着打开它只会得到一堆「未启用」空卡片
-    $("saveRes").textContent = (next.dualMode && !next.refEnabled)
-      ? "✓ 已保存。注意：对照模式已开、但参考资料是关的 —— 卡片里不会有本地对照。"
-      : "✓ 已保存。";
-    setTimeout(() => { if(!dirty) $("saveRes").textContent = ""; }, 5000);
+    // 对照模式/明文端点等只提示不阻止保存
+    const notes = [];
+    if (next.dualMode && !next.refEnabled) notes.push("对照模式已开、但参考资料是关的 —— 卡片里不会有本地对照");
+    if (warns.length) notes.push(warns.join("；"));
+    $("saveRes").textContent = notes.length ? ("✓ 已保存。注意：" + notes.join("；")) : "✓ 已保存。";
+    setTimeout(() => { if(!dirty) $("saveRes").textContent = ""; }, 8000);
   });
   });
 }
@@ -197,17 +208,20 @@ async function testProvider(card) {
   // 明文端点会把 API Key 直接暴露在网络上：本机回环允许，其余必须 HTTPS
   const epErr = endpointProblem(endpoint);
   if (epErr) { status.textContent = "⚠ " + epErr; status.classList.remove("ok"); return; }
-  status.textContent = "测试中…"; status.classList.remove("ok");
+  const epWarn = endpointWarning(endpoint);
+  status.textContent = epWarn ? ("测试中…（⚠ " + epWarn + "）") : "测试中…";
+  status.classList.remove("ok");
   try {
     const res = await fetch(completionsUrl(endpoint),{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+apiKey},body:JSON.stringify({model,temperature:0,messages:[{role:"system",content:"只输出 OK"},{role:"user",content:"ping"}]})});
     if (!res.ok) throw new Error("HTTP "+res.status);
     await res.json();
-    status.textContent = "✓ 连接正常"; status.classList.add("ok");
+    status.textContent = epWarn ? ("✓ 连接正常（⚠ " + epWarn + "）") : "✓ 连接正常";
+    status.classList.add("ok");
   } catch(e) {
     const msg = String(e && e.message || e);
-    status.textContent = /failed to fetch/i.test(msg)
+    status.textContent = (/failed to fetch/i.test(msg)
       ? "失败：无法连接（检查网络/代理，或确认端点地址是否可访问）"
-      : "失败：" + msg + "（检查 API Key / 模型名 / 端点路径）";
+      : "失败：" + msg + "（检查 API Key / 模型名 / 端点路径）") + (epWarn ? "（注意：该端点为 HTTP 明文）" : "");
   }
 }
 

@@ -106,15 +106,16 @@ console.log('== 多选 A-F 解析 ==');
   ok(a.ok === true && JSON.stringify(a.optionIndices) === '[0,5]', '6 选项多选 A,F → [0,5]', JSON.stringify(a));
 }
 
-console.log('== 运行时 HTTPS 校验 ==');
+console.log('== 运行时明文 HTTP 不拦截 ==');
 {
   localStore.providers[0].endpoint = 'http://api.example.com/v1';
+  nextAnswer = 'A';
   const r = await send({
     type: 'aqh/auto-answer-batch',
     payload: { questions: [{ index: 0, type: 'single_choice', stem: 'q', options: [{ text: 'A' }, { text: 'B' }] }] },
   });
   const a = (r && r.answers && r.answers[0]) || {};
-  ok(a.ok === false && /HTTP 明文/.test(a.error || ''), '公网 HTTP 端点在运行时被拒绝', JSON.stringify(a));
+  ok(r && r.ok === true && a.ok === true, '公网 HTTP 端点运行时正常答题（仅告警不拦截）', JSON.stringify(a));
   localStore.providers[0].endpoint = 'https://api.example.com/v1';
 }
 

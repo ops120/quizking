@@ -285,7 +285,7 @@ chrome://extensions/
 ### 安全
 
 - API Key 仅存于本机 `chrome.storage.local`（老版本 sync 里的配置——含单 provider 的 endpoint/apiKey/model——会在首次读取时迁移到 local 并立即从 sync 删除），`aqh/get-config` 下发前会剔除密钥/端点与内部配置键
-- 公网端点强制 HTTPS（仅本机回环允许 HTTP），保存与运行时各校验一次；完整 `/chat/completions` 地址不会被重复拼接
+- 端点只校验格式与协议；公网 HTTP 明文端点保存和测试时给出风险提示但不强制拦截（兼容内网/自建反代）；完整 `/chat/completions` 地址不会被重复拼接
 - background 消息监听校验 `sender.id === chrome.runtime.id`；已移除无用的 `web_accessible_resources`
 - 只申请 `http://`/`https://` 站点权限（不再匹配 `file://`、`chrome://` 等），降低权限面
 - 提交/交卷按钮**只检测不点击**
@@ -314,7 +314,7 @@ npm run pack       # 打包 dist/quizking-ultimate-<version>.zip（Node 实现�
 | `tests/manual-queue.test.mjs` | 需人工队列的去重/移除/排序/脏数据（21 条断言） |
 | `tests/dual.test.mjs` | 对照卡片渲染、按钮回调、四种资料状态、推理失败态（31 条断言） |
 | `tests/executor.test.mjs` | 作答执行器：原生/自绘控件点击校验、祖先 active 防假成功、原生 setter 写入、多空题按空位分别填写、答案不足不重复填、锚点丢失不串框、富文本、dryRun（32 条断言） |
-| `tests/net-util.test.mjs` | 重试策略与端点校验：429/5xx/网络错误重试、4xx 不重试、AbortError 立刻抛出、指数退避、HTTPS 强制与路径拼接（19 条断言） |
+| `tests/net-util.test.mjs` | 重试策略与端点校验：429/5xx/网络错误重试、4xx 不重试、AbortError 立刻抛出、指数退避、HTTPS 告警与路径拼接（21 条断言） |
 | `tests/run-control.test.mjs` | 暂停/停止/复位状态机，停止是终态、停止后 pause/resume 无效（14 条断言） |
 | `tests/content-messages.test.mjs` | content 消息层集成：pause-toggle 双向、aqh/stop 应答并通知 background、停止后暂停无效、默认静默（10 条断言） |
 | `tests/answer-parse.test.mjs` | 答案解析与投票：normAnswer 归一化、多选字母去重、单选 A–J/文本兜底、散文不刮字母、填空/简答分流、空答案不投票、平票取最早（35 条断言） |
@@ -322,8 +322,8 @@ npm run pack       # 打包 dist/quizking-ultimate-<version>.zip（Node 实现�
 | `tests/message-contract.test.mjs` | 消息契约：content/options/popup 发出的每个消息类型，在 background/content 都有 handler；popup 按钮映射齐全（21 条断言） |
 | `tests/pack.test.mjs` | 打包产物：zip 可解析、manifest.json 在根目录、manifest 引用的每个文件齐全、没混入调试文件（22 条断言） |
 | `tests/prompt-util.test.mjs` | Prompt 模式选择：reason/custom 分别使用解析/自定义提示词与缺省回退（5 条断言） |
-| `tests/options.test.mjs` | 设置页：字段回填/保存往返（含 inlineBadge 不被重置）、明文 HTTP 端点拒绝保存、旧版 sync 密钥迁移清理、默认温度（32 条断言） |
-| `tests/background-batch.test.mjs` | background 集成（chrome 内存桩）：sender 校验、get-config 脱敏、填空/简答走 isFill、6 选项多选解析、运行时 HTTPS 拦截、自动答题写历史（11 条断言） |
+| `tests/options.test.mjs` | 设置页：字段回填/保存往返（含 inlineBadge 不被重置）、明文 HTTP 允许保存并告警、非法格式拒绝、旧版 sync 密钥迁移清理、默认温度（35 条断言） |
+| `tests/background-batch.test.mjs` | background 集成（chrome 内存桩）：sender 校验、get-config 脱敏、填空/简答走 isFill、6 选项多选解析、运行时明文端点不拦截、自动答题写历史（11 条断言） |
 
 `tests/fixtures/` 放页面快照。`jutiku-real.html` 取自真实试卷页（133 KB、46 题），入库前已脱敏：CSRF token 与 `data-userpaper` 账号记录号都换成了固定假值，见 `tests/fixtures/README.md`。重新抓取快照时记得再脱敏一遍。
 

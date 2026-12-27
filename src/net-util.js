@@ -57,22 +57,27 @@ export async function fetchWithRetry(fetchImpl, url, opts = {}, retryOpts = {}) 
   throw lastError || new Error('请求失败');
 }
 
-// ===== 端点安全校验 =====
-// 本机回环（Ollama 等本地服务）允许 http；其余必须 https，否则 API Key 明文出网。
+// ===== 端点校验 =====
+// 只校验格式/协议；公网 HTTP 明文仅告警不强制拦截（兼容内网、自建反代等场景）。
 export function isLocalHostname(hostname) {
   return /^(localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1\]|::1)$/i.test(String(hostname || ''));
 }
 
-// 返回 '' 表示通过；否则返回可给用户看的中文原因
+// 是否为公网 HTTP 明文端点（仅用于界面告警）
+export function isInsecureEndpoint(endpoint) {
+  try {
+    const u = new URL(String(endpoint || '').trim());
+    return u.protocol === 'http:' && !isLocalHostname(u.hostname);
+  } catch (e) { return false; }
+}
+
+// 返回 '' 表示通过；否则返回可给用户看的中文原因（只拦空值/格式/非 http(s) 协议）
 export function endpointError(endpoint) {
   const ep = String(endpoint || '').trim();
   if (!ep) return 'API 端点为空';
   let u;
-  try { u = new URL(ep); } catch (e) { return '端点格式不正确（需要 https:// 开头的完整地址）'; }
+  try { u = new URL(ep); } catch (e) { return '端点格式不正确（需要 http:// 或 https:// 开头的完整地址）'; }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return '端点协议不支持：' + u.protocol;
-  if (u.protocol === 'http:' && !isLocalHostname(u.hostname)) {
-    return '该端点是 HTTP 明文，API Key 会被中间人看到；请改用 https://（本机回环除外）';
-  }
   return '';
 }
 
